@@ -71,6 +71,8 @@ const groups: NavGroup[] = [
       { to: '/historico', label: 'Histórico' },
       { to: '/validade', label: 'Validade' },
       { to: '/contagem', label: 'Contagem Cíclica' },
+      { to: '/estacao-impressao', label: 'Estação de Impressão' },
+      { to: '/coletor', label: 'Coletor (celular)' },
     ],
   },
   {

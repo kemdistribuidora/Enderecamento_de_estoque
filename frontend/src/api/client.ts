@@ -1,4 +1,5 @@
 import { EnderecoComStatus, MapaSetor, Produto, ProdutoComPosicoes, Setor, StatusValidade } from '../types';
+import type { DadosEtiqueta } from '../components/EtiquetaModal';
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? '/api';
 
@@ -454,4 +455,43 @@ export interface KpisDashboard {
 
 export function buscarDashboardKpis(): Promise<KpisDashboard> {
   return requisicao(`${BASE_URL}/dashboard/kpis`).then((r) => handleJson(r));
+}
+
+// Fila de impressao: coletor (celular) enfileira, Estacao de impressao (PC da impressora) imprime.
+export type StatusEtiqueta = 'pendente' | 'impressa';
+
+export interface EtiquetaFila {
+  id: number;
+  dados: DadosEtiqueta;
+  status: StatusEtiqueta;
+  criado_em: string;
+  impresso_em: string | null;
+}
+
+export function enfileirarEtiqueta(dados: DadosEtiqueta): Promise<{ id: number }> {
+  return requisicao(`${BASE_URL}/etiquetas`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dados }),
+  }).then((r) => handleJson(r));
+}
+
+export function buscarEtiqueta(id: number): Promise<EtiquetaFila> {
+  return requisicao(`${BASE_URL}/etiquetas/${id}`).then((r) => handleJson(r));
+}
+
+export function buscarEtiquetasPendentes(): Promise<EtiquetaFila[]> {
+  return requisicao(`${BASE_URL}/etiquetas/pendentes`).then((r) => handleJson(r));
+}
+
+export function buscarEtiquetasRecentes(): Promise<EtiquetaFila[]> {
+  return requisicao(`${BASE_URL}/etiquetas`).then((r) => handleJson(r));
+}
+
+export function marcarEtiquetaImpressa(id: number): Promise<{ ok: true }> {
+  return requisicao(`${BASE_URL}/etiquetas/${id}/impressa`, { method: 'POST' }).then((r) => handleJson(r));
+}
+
+export function reimprimirEtiqueta(id: number): Promise<{ ok: true }> {
+  return requisicao(`${BASE_URL}/etiquetas/${id}/reimprimir`, { method: 'POST' }).then((r) => handleJson(r));
 }

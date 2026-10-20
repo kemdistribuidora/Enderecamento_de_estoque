@@ -12,6 +12,7 @@ import ValidadePage from './pages/ValidadePage';
 import DashboardPage from './pages/DashboardPage';
 import ContagemPage from './pages/ContagemPage';
 import EstoqueTotalPage from './pages/EstoqueTotalPage';
+import EstacaoImpressaoPage from './pages/EstacaoImpressaoPage';
 
 export default function App() {
   const [collapsed, setCollapsed] = useState(false);
@@ -59,6 +60,7 @@ export default function App() {
             <Route path="/validade" element={<ValidadePage />} />
             <Route path="/contagem" element={<ContagemPage />} />
             <Route path="/estoque-total" element={<EstoqueTotalPage />} />
+            <Route path="/estacao-impressao" element={<EstacaoImpressaoPage />} />
           </Routes>
         </main>
       </div>

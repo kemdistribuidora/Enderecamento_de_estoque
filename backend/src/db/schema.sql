@@ -187,3 +187,18 @@ CREATE TABLE IF NOT EXISTS importacoes_saldo_itens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_importacoes_itens_importacao ON importacoes_saldo_itens(importacao_id);
+
+-- Fila de impressao de etiqueta: o coletor (celular) nao alcanca a impressora da rede local
+-- e o backend (Render) tambem nao. Celular grava o job aqui; a tela "Estacao de impressao"
+-- aberta no PC da impressora busca os pendentes e imprime pelo navegador.
+-- dados = JSON com o mesmo formato de DadosEtiqueta do frontend (foto do pallet na hora da
+-- entrada, pra etiqueta sair igual mesmo se produto/posicao mudarem depois).
+CREATE TABLE IF NOT EXISTS etiquetas_impressao (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  dados TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pendente' CHECK (status IN ('pendente', 'impressa')),
+  criado_em TEXT NOT NULL,
+  impresso_em TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_etiquetas_status ON etiquetas_impressao(status);

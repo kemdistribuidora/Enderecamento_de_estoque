@@ -89,14 +89,15 @@ produtosRouter.put('/:id/cor-marcador', async (req, res) => {
   res.json({ ok: true, cor_marcador: cor });
 });
 
-// GET /api/produtos?search=termo -> busca parcial por codigo OU nome, case-insensitive
+// GET /api/produtos?search=termo -> busca parcial por codigo OU nome, case-insensitive, ou
+// codigo de barras exato (coletor: operador digita/le o EAN da caixa)
 produtosRouter.get('/', async (req, res) => {
   const search = String(req.query.search ?? '').trim();
 
   const rs = search
     ? await db.execute({
-        sql: `SELECT * FROM produtos WHERE LOWER(codigo) LIKE ? OR LOWER(nome) LIKE ? ORDER BY nome`,
-        args: [`%${search.toLowerCase()}%`, `%${search.toLowerCase()}%`],
+        sql: `SELECT * FROM produtos WHERE LOWER(codigo) LIKE ? OR LOWER(nome) LIKE ? OR codigo_barras = ? ORDER BY nome`,
+        args: [`%${search.toLowerCase()}%`, `%${search.toLowerCase()}%`, search],
       })
     : await db.execute(`SELECT * FROM produtos ORDER BY nome`);
 

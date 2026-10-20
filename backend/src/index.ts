@@ -7,6 +7,7 @@ import { mapaRouter } from './routes/mapa.routes';
 import { importacaoRouter } from './routes/importacao.routes';
 import { movimentacoesRouter } from './routes/movimentacoes.routes';
 import { dashboardRouter } from './routes/dashboard.routes';
+import { etiquetasRouter } from './routes/etiquetas.routes';
 import { exigirPin, tratarErro } from './utils/http';
 
 // Rede de seguranca: erro async fora de rota (ex: timer) so loga, nao derruba o processo.
@@ -37,6 +38,7 @@ async function main() {
   app.use('/api/importacao', importacaoRouter);
   app.use('/api/movimentacoes', movimentacoesRouter);
   app.use('/api/dashboard', dashboardRouter);
+  app.use('/api/etiquetas', etiquetasRouter);
 
   app.use(tratarErro);
 
