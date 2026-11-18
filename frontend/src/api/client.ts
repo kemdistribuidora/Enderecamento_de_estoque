@@ -182,6 +182,7 @@ export interface LinhaBloqueada {
 }
 
 export interface PosicaoProduto {
+  endereco_id: number;
   endereco_codigo: string;
   quantidade: number;
   validade: string;
@@ -205,6 +206,8 @@ export interface ItemReconciliacao {
   sobra: number;
   status: StatusReconciliacao;
   posicoes: PosicaoProduto[];
+  // sobra num produto com 1 posicao so: confirmar ja baixa a sobra dela
+  baixa_automatica: boolean;
 }
 
 export interface TotaisReconciliacao {
@@ -217,6 +220,7 @@ export interface TotaisReconciliacao {
   entrou: number;
   saiu: number;
   sobra: number;
+  sobra_automatica: number;
   novo: number;
 }
 
@@ -240,6 +244,7 @@ export interface ImportacaoResumo {
   entrou: number;
   saiu: number;
   sobra: number;
+  sobra_automatica: number;
 }
 
 export interface ItemHistoricoImportacao {
@@ -252,6 +257,7 @@ export interface ItemHistoricoImportacao {
   nao_posicionado: number;
   sobra: number;
   status: StatusReconciliacao;
+  baixa_automatica: boolean;
 }
 
 export function previaImportacaoWinthor(csv: string): Promise<PreviaImportacao> {

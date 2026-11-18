@@ -42,6 +42,7 @@ interface LinhaTabela {
   nao_posicionado: number;
   sobra: number;
   posicoes?: PosicaoProduto[];
+  baixa_automatica?: boolean;
 }
 
 type Filtro = 'todos' | StatusReconciliacao;
@@ -202,7 +203,10 @@ function ResultadoReconciliacao({
                 .{' '}
               </>
             )}
-            {t.sobra > 0 && <>Há {t.sobra} produto(s) com sobra para dar baixa na posição.</>}
+            {t.sobra_automatica > 0 && <>{t.sobra_automatica} sobra(s) baixada(s) automaticamente (produto em uma posição só). </>}
+            {t.sobra - t.sobra_automatica > 0 && (
+              <>Há {t.sobra - t.sobra_automatica} produto(s) com sobra para dar baixa na posição.</>
+            )}
           </p>
         </div>
       ) : (
@@ -225,8 +229,21 @@ function ResultadoReconciliacao({
               {t.sobra} produto(s) com SOBRA: o posicionado é maior que o saldo do Winthor.
             </p>
             <p className="mt-1">
-              Algo posicionado já saiu e não foi retirado. O sistema não mexe nas posições: confira a posição e dê a baixa (total
-              ou parcial) na quantidade da sobra. As posições aparecem da validade mais antiga para a mais nova.
+              Algo posicionado já saiu e não foi retirado.
+              {t.sobra_automatica > 0 && (
+                <>
+                  {' '}
+                  {t.sobra_automatica} produto(s) estão numa posição só: {gravadaId != null ? 'a baixa da sobra foi feita' : 'ao confirmar, a baixa da sobra é feita'}{' '}
+                  automaticamente nessa posição.
+                </>
+              )}
+              {t.sobra - t.sobra_automatica > 0 && (
+                <>
+                  {' '}
+                  Os outros {t.sobra - t.sobra_automatica} estão em mais de uma posição (ou com saldo negativo no Winthor): confira e
+                  dê a baixa (total ou parcial) na quantidade da sobra. As posições aparecem da validade mais antiga para a mais nova.
+                </>
+              )}
             </p>
           </div>
         )}
@@ -273,7 +290,7 @@ function ResultadoReconciliacao({
         )}
       </div>
 
-      <TabelaReconciliacao linhas={previa.itens} totais={t} mostrarAntesDepois />
+      <TabelaReconciliacao linhas={previa.itens} totais={t} mostrarAntesDepois baixaFeita={gravadaId != null} />
     </div>
   );
 }
@@ -282,10 +299,12 @@ function TabelaReconciliacao({
   linhas,
   totais,
   mostrarAntesDepois,
+  baixaFeita,
 }: {
   linhas: LinhaTabela[];
   totais: Record<StatusReconciliacao, number>;
   mostrarAntesDepois: boolean;
+  baixaFeita: boolean; // false = previa (baixa automatica ainda vai acontecer)
 }) {
   const [filtro, setFiltro] = useState<Filtro>(totais.sobra > 0 ? 'sobra' : 'todos');
   const [busca, setBusca] = useState('');
@@ -351,7 +370,7 @@ function TabelaReconciliacao({
             </thead>
             <tbody>
               {filtradas.slice(0, MAX_LINHAS_TELA).map((l) => (
-                <LinhaReconciliacao key={l.codigo} linha={l} mostrarAntesDepois={mostrarAntesDepois} />
+                <LinhaReconciliacao key={l.codigo} linha={l} mostrarAntesDepois={mostrarAntesDepois} baixaFeita={baixaFeita} />
               ))}
             </tbody>
           </table>
@@ -366,7 +385,15 @@ function TabelaReconciliacao({
   );
 }
 
-function LinhaReconciliacao({ linha: l, mostrarAntesDepois }: { linha: LinhaTabela; mostrarAntesDepois: boolean }) {
+function LinhaReconciliacao({
+  linha: l,
+  mostrarAntesDepois,
+  baixaFeita,
+}: {
+  linha: LinhaTabela;
+  mostrarAntesDepois: boolean;
+  baixaFeita: boolean;
+}) {
   const qtd = (v: number) => formatarQtdCx(v, l.qt_por_cx, l.unidade);
   const mudouSaldo = l.saldo_anterior != null && l.saldo_anterior !== l.saldo_novo;
   const mudouNaoPos = l.nao_posicionado_antes != null && l.nao_posicionado_antes !== l.nao_posicionado;
@@ -381,6 +408,7 @@ function LinhaReconciliacao({ linha: l, mostrarAntesDepois }: { linha: LinhaTabe
         </td>
         <td>
           <span className={TAG_STATUS[l.status]}>{ROTULO_STATUS[l.status]}</span>
+          {l.baixa_automatica && <span className="tag-green ml-2">{baixaFeita ? 'baixa automática feita' : 'baixa automática'}</span>}
         </td>
         <td className="data-code">
           {mudouSaldo && (
@@ -405,8 +433,17 @@ function LinhaReconciliacao({ linha: l, mostrarAntesDepois }: { linha: LinhaTabe
       </tr>
       {l.status === 'sobra' && l.posicoes && l.posicoes.length > 0 && (
         <tr>
-          <td colSpan={6} className="!whitespace-normal bg-signal-red100/40 text-xs text-ink-600">
-            <span className="font-semibold text-signal-red600">Retirar {qtd(l.sobra)} de:</span>{' '}
+          <td
+            colSpan={6}
+            className={`!whitespace-normal text-xs text-ink-600 ${l.baixa_automatica ? 'bg-signal-green100/60' : 'bg-signal-red100/40'}`}
+          >
+            {l.baixa_automatica ? (
+              <span className="font-semibold text-signal-green600">
+                {baixaFeita ? `Baixado ${qtd(l.sobra)} automaticamente de:` : `Ao confirmar, baixa ${qtd(l.sobra)} automaticamente de:`}
+              </span>
+            ) : (
+              <span className="font-semibold text-signal-red600">Retirar {qtd(l.sobra)} de:</span>
+            )}{' '}
             {l.posicoes.map((p, i) => (
               <span key={p.endereco_codigo}>
                 {i > 0 && ' · '}
@@ -473,7 +510,10 @@ function HistoricoImportacoes({ historico }: { historico: ImportacaoResumo[] }) 
                 <td className="data-code">{h.produtos_arquivo}</td>
                 <td className="data-code">{h.entrou}</td>
                 <td className="data-code">{h.saiu}</td>
-                <td className="data-code">{h.sobra > 0 ? <span className="font-semibold text-signal-red600">{h.sobra}</span> : 0}</td>
+                <td className="data-code">
+                  {h.sobra > 0 ? <span className="font-semibold text-signal-red600">{h.sobra}</span> : 0}
+                  {h.sobra_automatica > 0 && <span className="text-steel-400"> ({h.sobra_automatica} auto)</span>}
+                </td>
                 <td className="data-code">{h.linhas_bloqueadas}</td>
                 <td>
                   <button type="button" onClick={() => abrir(h)} className="btn-secondary">
@@ -494,7 +534,7 @@ function HistoricoImportacoes({ historico }: { historico: ImportacaoResumo[] }) 
           {carregando ? (
             <p className="text-sm text-steel-400">Carregando...</p>
           ) : (
-            <TabelaReconciliacao linhas={linhas} totais={aberta} mostrarAntesDepois={false} />
+            <TabelaReconciliacao linhas={linhas} totais={aberta} mostrarAntesDepois={false} baixaFeita />
           )}
         </div>
       )}

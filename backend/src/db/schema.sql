@@ -183,7 +183,9 @@ CREATE TABLE IF NOT EXISTS importacoes_saldo_itens (
   posicionado REAL NOT NULL,
   nao_posicionado REAL NOT NULL,
   sobra REAL NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('novo', 'sem_mudanca', 'entrou', 'saiu', 'sobra'))
+  status TEXT NOT NULL CHECK (status IN ('novo', 'sem_mudanca', 'entrou', 'saiu', 'sobra')),
+  -- 1 = sobra baixada automatico no confirmar (produto estava numa posicao so)
+  baixa_automatica INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_importacoes_itens_importacao ON importacoes_saldo_itens(importacao_id);

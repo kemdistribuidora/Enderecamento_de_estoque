@@ -47,6 +47,7 @@ export async function initSchema(): Promise<void> {
   const corredoresNovo = await adicionarColunaSeNaoExiste('corredores', 'apos_prateleira_ordem', 'INTEGER NOT NULL DEFAULT 0');
   await adicionarColunaSeNaoExiste('enderecos', 'bloqueado', 'INTEGER NOT NULL DEFAULT 0');
   await adicionarColunaSeNaoExiste('enderecos', 'bloqueio_motivo', 'TEXT');
+  await adicionarColunaSeNaoExiste('importacoes_saldo_itens', 'baixa_automatica', 'INTEGER NOT NULL DEFAULT 0');
   if (prateleirasNovas) await preencherDonoPrateleirasExistentes();
   if (corredoresNovo) await db.execute(`UPDATE corredores SET apos_prateleira_ordem = ordem`);
   await garantirPrateleiraBeCamaraResfriados();

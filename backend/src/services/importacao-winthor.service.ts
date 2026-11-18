@@ -4,8 +4,10 @@
 //   - saldo >= posicionado -> diferenca fica como nao posicionado (derivado, nao gravado:
 //     nao_posicionado = saldo - SUM(estoque_posicoes), ver /produtos/pendencias-posicionamento)
 //   - saldo <  posicionado -> nao posicionado zera e a diferenca vira SOBRA: algo posicionado
-//     ja saiu no Winthor e nao foi retirado da posicao. So alerta; usuario da a baixa na
-//     posicao certa. Nunca mexe em estoque_posicoes daqui.
+//     ja saiu no Winthor e nao foi retirado da posicao. Se o produto esta numa posicao so,
+//     nao tem duvida de onde saiu: o confirmar ja da a baixa da sobra nela (baixa_automatica,
+//     saida 'confirmada' em movimentacoes). Em 2+ posicoes so alerta; usuario da a baixa na
+//     posicao certa. Saldo negativo no Winthor nunca baixa automatico (dado estranho do ERP).
 // Area de Espera conta como posicionado (e endereco normal em estoque_posicoes).
 // Arquivo pode ser PARCIAL (filtrado por produto/fornecedor): produto fora do arquivo nao
 // e tocado. Fluxo em 2 passos: previa (nao grava) -> confirmar (grava tudo numa transacao).
@@ -36,6 +38,7 @@ export interface LinhaBloqueada {
 }
 
 export interface PosicaoProduto {
+  endereco_id: number;
   endereco_codigo: string;
   quantidade: number;
   validade: string;
@@ -61,6 +64,8 @@ export interface ItemReconciliacao {
   // so pra status 'sobra': posicoes do produto, validade mais antiga primeiro (FEFO) --
   // a mais provavel de ja ter saido
   posicoes: PosicaoProduto[];
+  // sobra num produto com 1 posicao so: o confirmar baixa a sobra dela (posicao fica = saldo)
+  baixa_automatica: boolean;
 }
 
 export interface TotaisReconciliacao {
@@ -73,6 +78,7 @@ export interface TotaisReconciliacao {
   entrou: number;
   saiu: number;
   sobra: number;
+  sobra_automatica: number; // das sobras, quantas tem baixa automatica (1 posicao so)
   novo: number;
 }
 
@@ -266,10 +272,15 @@ async function reconciliar(conteudo: string): Promise<Reconciliacao> {
       sobra,
       status,
       posicoes: [],
+      baixa_automatica: false,
     };
   });
 
-  await preencherPosicoesSobra(itens.filter((i) => i.status === 'sobra'));
+  const itensSobra = itens.filter((i) => i.status === 'sobra');
+  await preencherPosicoesSobra(itensSobra);
+  for (const item of itensSobra) {
+    item.baixa_automatica = item.posicoes.length === 1 && item.saldo_novo >= 0;
+  }
 
   itens.sort((a, b) => ORDEM_STATUS[a.status] - ORDEM_STATUS[b.status] || a.nome.localeCompare(b.nome));
 
@@ -285,6 +296,7 @@ async function reconciliar(conteudo: string): Promise<Reconciliacao> {
     entrou: contar('entrou'),
     saiu: contar('saiu'),
     sobra: contar('sobra'),
+    sobra_automatica: itensSobra.filter((i) => i.baixa_automatica).length,
     novo: contar('novo'),
   };
 
@@ -299,7 +311,7 @@ async function preencherPosicoesSobra(itensSobra: ItemReconciliacao[]): Promise<
   const ids = [...porProduto.keys()];
   const rs = await db.execute({
     sql: `
-      SELECT ep.produto_id, e.codigo as endereco_codigo, ep.quantidade, ep.validade, ep.lote
+      SELECT ep.produto_id, ep.endereco_id, e.codigo as endereco_codigo, ep.quantidade, ep.validade, ep.lote
       FROM estoque_posicoes ep
       JOIN enderecos e ON e.id = ep.endereco_id
       WHERE ep.produto_id IN (${ids.map(() => '?').join(',')})
@@ -309,6 +321,7 @@ async function preencherPosicoesSobra(itensSobra: ItemReconciliacao[]): Promise<
   });
   for (const r of rs.rows as any[]) {
     porProduto.get(Number(r.produto_id))!.posicoes.push({
+      endereco_id: Number(r.endereco_id),
       endereco_codigo: r.endereco_codigo,
       quantidade: arredondarQtd(Number(r.quantidade)),
       validade: r.validade,
@@ -361,6 +374,32 @@ export async function confirmarImportacao(
     });
   }
 
+  // Baixa automatica da sobra (produto em 1 posicao so): posicao fica com o saldo do Winthor.
+  // Previa foi lida fora da transacao, entao cada comando so age se a posicao continua igual
+  // ao que foi lido (mesma quantidade e ainda a unica do produto); se mudou no meio, nao baixa
+  // e a sobra segue como alerta no proximo import. Movimentacao vai antes do UPDATE/DELETE
+  // porque a guarda dela confere a quantidade antiga.
+  for (const item of previa.itens) {
+    if (!item.baixa_automatica) continue;
+    const posicao = item.posicoes[0];
+    const guarda = `endereco_id = ? AND produto_id = ? AND ROUND(quantidade, 6) = ?
+      AND (SELECT COUNT(*) FROM estoque_posicoes WHERE produto_id = ?) = 1`;
+    const argsGuarda = [posicao.endereco_id, item.produto_id, posicao.quantidade, item.produto_id];
+    stmts.push({
+      sql: `
+        INSERT INTO movimentacoes (tipo, produto_id, endereco_id, quantidade, validade, lote, status, criado_em)
+        SELECT 'saida', produto_id, endereco_id, ?, validade, lote, 'confirmada', ?
+        FROM estoque_posicoes WHERE ${guarda}
+      `,
+      args: [item.sobra, agora, ...argsGuarda],
+    });
+    stmts.push(
+      item.saldo_novo === 0
+        ? { sql: `DELETE FROM estoque_posicoes WHERE ${guarda}`, args: argsGuarda }
+        : { sql: `UPDATE estoque_posicoes SET quantidade = ? WHERE ${guarda}`, args: [item.saldo_novo, ...argsGuarda] }
+    );
+  }
+
   const t = previa.totais;
   const indiceInsertImportacao = stmts.length;
   stmts.push({
@@ -372,13 +411,20 @@ export async function confirmarImportacao(
     args: [agora, nomeArquivo, t.linhas_lidas, t.linhas_bloqueadas, t.produtos_arquivo, t.produtos_novos, t.novo, t.sem_mudanca, t.entrou, t.saiu, t.sobra],
   });
   for (const item of previa.itens) {
+    // grava se a baixa automatica aconteceu mesmo (a guarda acima pode ter barrado)
+    const baixaFeita = item.baixa_automatica
+      ? `EXISTS (SELECT 1 FROM movimentacoes WHERE produto_id = ${idPorCodigo} AND tipo = 'saida' AND criado_em = ?)`
+      : '0';
     stmts.push({
       sql: `
         INSERT INTO importacoes_saldo_itens (importacao_id, produto_id, codigo, nome, saldo_anterior, saldo_novo,
-          posicionado, nao_posicionado, sobra, status)
-        VALUES ((SELECT MAX(id) FROM importacoes_saldo), ${idPorCodigo}, ?, ?, ?, ?, ?, ?, ?, ?)
+          posicionado, nao_posicionado, sobra, status, baixa_automatica)
+        VALUES ((SELECT MAX(id) FROM importacoes_saldo), ${idPorCodigo}, ?, ?, ?, ?, ?, ?, ?, ?, ${baixaFeita})
       `,
-      args: [item.codigo, item.codigo, item.nome, item.saldo_anterior, item.saldo_novo, item.posicionado, item.nao_posicionado, item.sobra, item.status],
+      args: [
+        item.codigo, item.codigo, item.nome, item.saldo_anterior, item.saldo_novo, item.posicionado, item.nao_posicionado, item.sobra, item.status,
+        ...(item.baixa_automatica ? [item.codigo, agora] : []),
+      ],
     });
   }
 
@@ -416,6 +462,7 @@ export interface ImportacaoResumo {
   entrou: number;
   saiu: number;
   sobra: number;
+  sobra_automatica: number;
 }
 
 export interface ItemHistoricoImportacao {
@@ -428,10 +475,18 @@ export interface ItemHistoricoImportacao {
   nao_posicionado: number;
   sobra: number;
   status: StatusReconciliacao;
+  baixa_automatica: boolean;
 }
 
 export async function listarImportacoes(limite = 50): Promise<ImportacaoResumo[]> {
-  const rs = await db.execute({ sql: `SELECT * FROM importacoes_saldo ORDER BY id DESC LIMIT ?`, args: [limite] });
+  const rs = await db.execute({
+    sql: `
+      SELECT i.*,
+        (SELECT COUNT(*) FROM importacoes_saldo_itens it WHERE it.importacao_id = i.id AND it.baixa_automatica = 1) as sobra_automatica
+      FROM importacoes_saldo i ORDER BY i.id DESC LIMIT ?
+    `,
+    args: [limite],
+  });
   return (rs.rows as any[]).map((r) => ({
     id: Number(r.id),
     criado_em: r.criado_em,
@@ -445,6 +500,7 @@ export async function listarImportacoes(limite = 50): Promise<ImportacaoResumo[]
     entrou: Number(r.entrou),
     saiu: Number(r.saiu),
     sobra: Number(r.sobra),
+    sobra_automatica: Number(r.sobra_automatica),
   }));
 }
 
@@ -464,6 +520,7 @@ export async function itensImportacao(importacaoId: number): Promise<ItemHistori
       nao_posicionado: Number(r.nao_posicionado),
       sobra: Number(r.sobra),
       status: r.status as StatusReconciliacao,
+      baixa_automatica: Number(r.baixa_automatica) === 1,
     }))
     .sort((a, b) => ORDEM_STATUS[a.status] - ORDEM_STATUS[b.status] || a.nome.localeCompare(b.nome));
 }

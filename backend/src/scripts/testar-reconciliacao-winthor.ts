@@ -77,9 +77,13 @@ async function main() {
     'C;PRODUTO C SEM SALDO;333;;;;',
     'D;PRODUTO D;444;6;1;D;50',
     'K;PRODUTO K;555;1;1;K;20',
+    'L;PRODUTO L;556;1;1;L;30',
+    'M;PRODUTO M;557;1;1;M;8',
+    'N;PRODUTO N;558;1;1;N;4',
+    'O;PRODUTO O KG;559;18;1;O;683.589',
   ].join('\r\n');
   const previa1 = await svc.previaImportacao(arquivo1);
-  verificar(previa1.totais.novo === 5 && previa1.totais.produtos_novos === 5, '5 produtos novos');
+  verificar(previa1.totais.novo === 9 && previa1.totais.produtos_novos === 9, '9 produtos novos');
   verificar((await saldoDe('A')) === null, 'previa nao grava nada');
   await svc.confirmarImportacao(arquivo1, 'arquivo1.csv');
   verificar((await saldoDe('A')) === 100, 'A saldo 100');
@@ -94,6 +98,17 @@ async function main() {
   await ocupar('D', 'ESP-05', 20, '2027-03-01');
   await ocupar('C', 'ESP-06', 5, '2027-01-01');
   await ocupar('K', 'ESP-07', 10, '2027-01-01');
+  await ocupar('L', 'ESP-08', 30, '2027-01-01');
+  await ocupar('M', 'ESP-09', 8, '2027-01-01');
+  await ocupar('N', 'ESP-10', 4, '2027-01-01');
+  await ocupar('O', 'ESP-11', 683.589, '2027-01-01');
+  const posicaoDe = async (codigo: string) => {
+    const rs = await db.execute({
+      sql: `SELECT e.codigo, ep.quantidade FROM estoque_posicoes ep JOIN produtos p ON p.id = ep.produto_id JOIN enderecos e ON e.id = ep.endereco_id WHERE p.codigo = ? ORDER BY e.codigo`,
+      args: [codigo],
+    });
+    return (rs.rows as any[]).map((r) => `${r.codigo}=${Number(r.quantidade)}`).join(',');
+  };
 
   console.log('import 2: arquivo parcial com todos os casos');
   const arquivo2 = [
@@ -109,6 +124,10 @@ async function main() {
     'I;PRODUTO I;111;;1;I', // 6 campos -> bloqueia
     'J;PRODUTO J;222;;1;X;3', // coluna 6 diferente -> bloqueia
     'K;PRODUTO K;555;1;1;K;15', // saiu 5, absorvido pelo nao posicionado (10 -> 5)
+    'L;PRODUTO L;556;1;1;L;25', // sobra 5 numa posicao so -> baixa automatica (posicao fica 25)
+    'M;PRODUTO M;557;1;1;M;0', // sobra 8 numa posicao so, saldo 0 -> baixa automatica libera a posicao
+    'N;PRODUTO N;558;1;1;N;-1', // saldo negativo -> sobra 5 so alerta, nunca baixa automatico
+    'O;PRODUTO O KG;559;18;1;O;600.1', // fracionado: sobra 83.489 numa posicao so -> posicao fica 600.1
     '', // linha vazia ignorada
     // C fora do arquivo: nao pode ser tocado
   ].join('\n');
@@ -121,6 +140,13 @@ async function main() {
   const d = item(previa2, 'D');
   verificar(d.status === 'sobra' && d.sobra === 10 && d.nao_posicionado === 0, 'D sobra 10 (saiu no Winthor, posicao nao retirada)');
   verificar(d.posicoes.length === 2 && d.posicoes[0].endereco_codigo === 'ESP-04', 'D lista posicoes com validade mais antiga primeiro');
+  verificar(!d.baixa_automatica, 'D em 2 posicoes: sem baixa automatica (so alerta)');
+  const l = item(previa2, 'L');
+  verificar(l.status === 'sobra' && l.sobra === 5 && l.baixa_automatica, 'L sobra 5 numa posicao so: baixa automatica');
+  verificar(item(previa2, 'M').sobra === 8 && item(previa2, 'M').baixa_automatica, 'M sobra 8 com saldo 0: baixa automatica');
+  verificar(item(previa2, 'N').status === 'sobra' && !item(previa2, 'N').baixa_automatica, 'N saldo negativo: sem baixa automatica');
+  verificar(previa2.totais.sobra === 5 && previa2.totais.sobra_automatica === 3, '5 sobras, 3 automaticas');
+  verificar((await posicaoDe('L')) === 'ESP-08=30', 'previa nao baixa posicao');
   const k = item(previa2, 'K');
   verificar(k.status === 'saiu' && k.delta === -5 && k.nao_posicionado_antes === 10 && k.nao_posicionado === 5 && k.sobra === 0, 'K saiu 5, reduz nao posicionado 10 -> 5');
   verificar(item(previa2, 'E').status === 'novo' && item(previa2, 'E').produto_novo, 'E produto novo');
@@ -131,7 +157,7 @@ async function main() {
   verificar(previa2.bloqueadas.some((x) => x.conteudo.startsWith('J;')), 'J coluna 6 diferente bloqueado');
   verificar(!item(previa2, 'C'), 'C fora do arquivo nao aparece');
   verificar(previa2.totais.produtos_fora_arquivo === 1, '1 produto cadastrado fora do arquivo (C)');
-  verificar(previa2.totais.linhas_lidas === 12, '12 linhas lidas (vazia nao conta)');
+  verificar(previa2.totais.linhas_lidas === 16, '16 linhas lidas (vazia nao conta)');
 
   console.log('atomicidade: falha no meio nao grava nada');
   await db.execute(`ALTER TABLE importacoes_saldo_itens RENAME TO itens_tmp`);
@@ -144,6 +170,7 @@ async function main() {
   await db.execute(`ALTER TABLE itens_tmp RENAME TO importacoes_saldo_itens`);
   verificar(falhou, 'confirmacao falhou');
   verificar((await saldoDe('A')) === 100 && (await saldoDe('E')) === null, 'nenhum saldo/produto gravado pela confirmacao que falhou');
+  verificar((await posicaoDe('L')) === 'ESP-08=30' && (await posicaoDe('M')) === 'ESP-09=8', 'nenhuma baixa automatica pela confirmacao que falhou');
 
   console.log('import 2 confirmado');
   const { importacao_id } = await svc.confirmarImportacao(arquivo2, 'arquivo2.csv');
@@ -154,18 +181,34 @@ async function main() {
   verificar((await saldoDe('C')) === 0, 'C intocado (continua 0)');
   verificar((await saldoDe('G')) === null && (await saldoDe('H')) === null, 'bloqueados nao gravados');
   const posD = await db.execute(`SELECT COUNT(*) as n FROM estoque_posicoes ep JOIN produtos p ON p.id = ep.produto_id WHERE p.codigo = 'D'`);
-  verificar(Number((posD.rows[0] as any).n) === 2, 'sobra nao mexe nas posicoes (so alerta)');
+  verificar(Number((posD.rows[0] as any).n) === 2, 'sobra em 2+ posicoes nao mexe nas posicoes (so alerta)');
+  verificar((await posicaoDe('L')) === 'ESP-08=25', 'L baixa automatica: posicao 30 -> 25');
+  verificar((await posicaoDe('M')) === '', 'M baixa automatica: posicao liberada (saldo 0)');
+  verificar((await posicaoDe('N')) === 'ESP-10=4', 'N saldo negativo: posicao intocada');
+  verificar((await posicaoDe('O')) === 'ESP-11=600.1', 'O fracionado: posicao 683.589 -> 600.1');
+  const movsAuto = await db.execute(`
+    SELECT p.codigo, m.quantidade, m.status FROM movimentacoes m JOIN produtos p ON p.id = m.produto_id
+    WHERE m.tipo = 'saida' ORDER BY p.codigo`);
+  verificar(
+    (movsAuto.rows as any[]).map((r) => `${r.codigo}:${Number(r.quantidade)}:${r.status}`).join(',') === 'L:5:confirmada,M:8:confirmada,O:83.489:confirmada',
+    'saida confirmada gravada so pra L (5), M (8) e O (83.489)'
+  );
 
   const historico = await svc.listarImportacoes();
   verificar(historico.length === 2 && historico[0].id === importacao_id, '2 imports no historico (o que falhou nao entrou)');
-  verificar(historico[0].sobra === 1 && historico[0].entrou === 1 && historico[0].saiu === 1 && historico[0].novo === 2, 'totais do historico');
+  verificar(historico[0].sobra === 5 && historico[0].sobra_automatica === 3 && historico[0].entrou === 1 && historico[0].saiu === 1 && historico[0].novo === 2, 'totais do historico');
   const itensHist = await svc.itensImportacao(importacao_id);
   verificar(itensHist.length === previa2.itens.length && itensHist[0].status === 'sobra', 'itens do historico, sobra primeiro');
+  verificar(
+    itensHist.filter((i) => i.baixa_automatica).map((i) => i.codigo).sort().join(',') === 'L,M,O',
+    'historico marca baixa automatica em L e M'
+  );
 
   console.log('import 3: mesmo arquivo de novo = nada muda');
   const previa3 = await svc.previaImportacao(arquivo2);
   verificar(item(previa3, 'A').status === 'sem_mudanca' && item(previa3, 'K').status === 'sem_mudanca', 'reimportar e idempotente');
   verificar(item(previa3, 'D').status === 'sobra', 'sobra continua ate alguem baixar a posicao');
+  verificar(item(previa3, 'L').status === 'sem_mudanca' && item(previa3, 'M').status === 'sem_mudanca', 'L e M sem sobra depois da baixa automatica');
 
   db.close();
   try {

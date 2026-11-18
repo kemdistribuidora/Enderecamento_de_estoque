@@ -22,12 +22,13 @@ function imprimir(previa: PreviaImportacao) {
     `Linhas: ${t.linhas_lidas} lidas, ${t.linhas_bloqueadas} bloqueadas | Produtos no arquivo: ${t.produtos_arquivo} ` +
       `(${t.produtos_novos} novos no cadastro) | Fora do arquivo (nao alterados): ${t.produtos_fora_arquivo}`
   );
-  console.log(`Entrou: ${t.entrou} | Saiu: ${t.saiu} | Primeiro saldo: ${t.novo} | Sem mudanca: ${t.sem_mudanca} | SOBRA: ${t.sobra}`);
+  console.log(`Entrou: ${t.entrou} | Saiu: ${t.saiu} | Primeiro saldo: ${t.novo} | Sem mudanca: ${t.sem_mudanca} | SOBRA: ${t.sobra} (${t.sobra_automatica} com baixa automatica)`);
   for (const b of previa.bloqueadas) console.warn(`BLOQUEADA linha ${b.linha}: ${b.motivo} -> ${b.conteudo}`);
   for (const a of previa.avisos) console.warn(`AVISO ${a}`);
   for (const i of previa.itens.filter((i) => i.status === 'sobra')) {
     const posicoes = i.posicoes.map((p) => `${p.endereco_codigo}=${p.quantidade} (val ${p.validade})`).join(', ');
-    console.warn(`SOBRA ${i.codigo} ${i.nome}: Winthor ${i.saldo_novo}, posicionado ${i.posicionado}, retirar ${i.sobra} -> ${posicoes}`);
+    const acao = i.baixa_automatica ? `BAIXA AUTOMATICA de ${i.sobra}` : `retirar ${i.sobra}`;
+    console.warn(`SOBRA ${i.codigo} ${i.nome}: Winthor ${i.saldo_novo}, posicionado ${i.posicionado}, ${acao} -> ${posicoes}`);
   }
 }
 
