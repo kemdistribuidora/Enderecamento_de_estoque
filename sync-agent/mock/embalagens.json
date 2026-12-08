@@ -1,0 +1,178 @@
+[
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100015",
+    "CODPROD": 1001,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100015",
+    "CODPROD": 1001,
+    "EMBALAGEM": "FD 6X5KG",
+    "UNIDADE": "FD",
+    "QTUNIT": 6
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100022",
+    "CODPROD": 1002,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100022",
+    "CODPROD": 1002,
+    "EMBALAGEM": "FD 10X1KG",
+    "UNIDADE": "FD",
+    "QTUNIT": 10
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100039",
+    "CODPROD": 1003,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100039",
+    "CODPROD": 1003,
+    "EMBALAGEM": "CX 20X900ML",
+    "UNIDADE": "CX",
+    "QTUNIT": 20
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100046",
+    "CODPROD": 1004,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100046",
+    "CODPROD": 1004,
+    "EMBALAGEM": "FD 6X5KG",
+    "UNIDADE": "FD",
+    "QTUNIT": 6
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100053",
+    "CODPROD": 1005,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100053",
+    "CODPROD": 1005,
+    "EMBALAGEM": "CX 20X500G",
+    "UNIDADE": "CX",
+    "QTUNIT": 20
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100060",
+    "CODPROD": 1006,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100060",
+    "CODPROD": 1006,
+    "EMBALAGEM": "FD 20X500G",
+    "UNIDADE": "FD",
+    "QTUNIT": 20
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100077",
+    "CODPROD": 1007,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100077",
+    "CODPROD": 1007,
+    "EMBALAGEM": "CX 12X1L",
+    "UNIDADE": "CX",
+    "QTUNIT": 12
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "2000001008001",
+    "CODPROD": 1008,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "KG",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "2000001009008",
+    "CODPROD": 1009,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "KG",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "2000001010004",
+    "CODPROD": 1010,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "KG",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100114",
+    "CODPROD": 1011,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100114",
+    "CODPROD": 1011,
+    "EMBALAGEM": "FD 10X1KG",
+    "UNIDADE": "FD",
+    "QTUNIT": 10
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "7891000100121",
+    "CODPROD": 1012,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  },
+  {
+    "CODFILIAL": "1",
+    "CODAUXILIAR": "17891000100121",
+    "CODPROD": 1012,
+    "EMBALAGEM": "CX 12X500G",
+    "UNIDADE": "CX",
+    "QTUNIT": 12
+  },
+  {
+    "CODFILIAL": "2",
+    "CODAUXILIAR": "7891000100015",
+    "CODPROD": 1001,
+    "EMBALAGEM": "UN",
+    "UNIDADE": "UN",
+    "QTUNIT": 1
+  }
+]

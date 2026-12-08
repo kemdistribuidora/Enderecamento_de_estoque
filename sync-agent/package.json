@@ -1,0 +1,27 @@
+{
+  "name": "wms-kem-sync-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "Agente de sincronizacao WinThor (Oracle, somente leitura) -> tabelas espelho no Turso",
+  "scripts": {
+    "migrate": "tsx src/index.ts migrate",
+    "sync:once": "tsx src/index.ts once",
+    "sync:loop": "tsx src/index.ts loop",
+    "status": "tsx src/index.ts status",
+    "testar:conexao": "tsx src/index.ts testar-conexao",
+    "test": "tsx scripts/testar-sync.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.17.4",
+    "dotenv": "^17.4.2",
+    "oracledb": "^26.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/oracledb": "^26.0.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  }
+}

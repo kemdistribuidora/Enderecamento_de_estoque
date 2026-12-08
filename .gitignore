@@ -4,3 +4,4 @@ backend/data.sqlite
 .env
 .env.backup
 *.tsbuildinfo
+sync-agent/dados/
