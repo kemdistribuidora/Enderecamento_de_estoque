@@ -34,15 +34,15 @@
 - Vercel e Render **não têm IP de saída fixo e dedicado** que possa ser liberado.
 - Portanto a leitura do Oracle **não pode rodar no app hospedado**. Ela roda num **agente de sincronização separado**, em uma máquina com IP liberado:
   - **Agora (desenvolvimento):** PC do Lucas na rede da Kem (IP dinâmico, liberado temporariamente).
-  - **Produção (a definir):** VPS com IP fixo **ou** máquina na Kem com IP fixo contratado.
+  - **Produção (decidido 10/12/2026):** servidor Linux da Kem que nunca desliga, agente como serviço systemd em modo **sob demanda** (ver 8.5). Alternativa futura: VPS com IP fixo.
 
 ```
 Oracle WinThor (TOTVS Cloud, somente leitura)
-        ↑  SELECT incremental (IP liberado)
-Agente de sincronização  (pasta própria no repo, ex.: sync-agent/)
-        ↓  upsert em tabelas espelho
+        ↑  SELECT incremental (IP liberado), só quando há pedido
+Agente sob demanda  (sync-agent/, serviço no servidor da Kem)
+        ↑  lê pedido (sync_pedidos)       ↓  upsert em tabelas espelho
 Turso (banco do WMS)
-        ↓
+        ↑  grava pedido ao clicar "Buscar no WinThor"
 App WMS (Vercel/Render) → telas, coletores
 ```
 
@@ -516,6 +516,13 @@ sync-agent/
 - Por etapa: início, fim, registros lidos/gravados, duração, erro.
 - Nunca logar credenciais.
 
+### 8.5 Produção: sob demanda (decidido 10/12/2026)
+- O Lucas não quer processo consultando o Oracle o tempo todo nem PC ligado: a busca acontece **só no clique** ("Buscar no WinThor" na tela de importação). Sem atualização automática por horário por enquanto.
+- Fluxo: backend grava pedido em `sync_pedidos` → agente (`npm run sob-demanda`, serviço systemd no servidor Linux da Kem) olha a fila a cada 5 s, roda 1 ciclo (estoque + produtos incremental; completa na 1ª busca do dia), fecha a conexão Oracle e marca o pedido ok/erro → tela acompanha e abre a prévia.
+- Sinal de vida em `sync_agente` (60 s). Sem sinal há 3 min: tela mostra "agente fora do ar, use o CSV". Pedido não atendido em 2 min expira.
+- Medido local (10/12/2026, Oracle real): 1ª busca do dia (completa) 4 s; buscas seguintes ~1 s no Oracle, ~5 s do clique ao ok.
+- Tabelas: migration `002_pedidos_sob_demanda.sql`. Instalação: `sync-agent/README.md`. O `sync:loop` (8.2) fica só pra teste local.
+
 ---
 
 ## 9. Pendências e validações (rodar no SQL Developer)
@@ -533,7 +540,7 @@ sync-agent/
 | 9 | Cargas com `QTITENS = 0` duplicadas: significado | Perguntar a quem monta as cargas |
 | 10 | Cargas BALCAO/RETIRA/VENDEDOR passam pelo WMS? | Perguntar à operação |
 | 11 | Horário real de saída dos caminhões | Perguntar à expedição |
-| 12 | IP fixo/VPS para produção | Decisão do Lucas |
+| 12 | IP fixo/VPS para produção | ✅ Servidor Linux da Kem (IP da rede da Kem já liberado), agente sob demanda (8.5) |
 
 ### 9.1 Resultados (SQL Developer, 10/12/2026, `queries/validacoes.sql`)
 
@@ -563,8 +570,9 @@ sync-agent/
 
 **Fase 1.5: WMS lê o espelho no lugar do CSV da D860** (prioridade do Lucas: automatizar o que já se usa hoje)
 - Passo 1 ✅: `npm run comparar:d860` (espelho = D860, ver 9.1).
-- Passo 2 ✅ (código, atrás de `WINTHOR_INTEGRACAO_ATIVA`): tela de importação com "Atualizar do WinThor" (filtro opcional por fornecedor e/ou produto, prévia e confirmar iguais ao CSV), horários automáticos configuráveis no app e janela sem baixa automática da sobra (padrão 17:30 às 07:00, vale também pro CSV). Espelho com mais de 15 min sem sincronizar ou com erro é recusado (usar o CSV). Backend: `services/winthor-espelho.service.ts`, `config-winthor.service.ts` (tabela `config_integracao_winthor`, criada só com a flag ligada), `agendador-winthor.ts`.
-- Pra ligar em produção (cada item com aprovação): migration 001 no Turso, agente gravando no Turso (`SYNC_PERMITIR_REMOTO=1`, `sync:loop` no PC), push (Render + Vercel), `WINTHOR_INTEGRACAO_ATIVA=true` no Render.
+- Passo 2 ✅ (código, atrás de `WINTHOR_INTEGRACAO_ATIVA`): tela de importação com "Buscar no WinThor" (filtro opcional por fornecedor e/ou produto, prévia e confirmar iguais ao CSV) e janela sem baixa automática da sobra (padrão 17:30 às 07:00, vale também pro CSV). Busca sob demanda (8.5); espelho com mais de 15 min desde a última busca ou com erro é recusado (buscar de novo ou usar o CSV). Backend: `services/winthor-espelho.service.ts`, `winthor-pedidos.service.ts`, `config-winthor.service.ts` (tabela `config_integracao_winthor`, criada só com a flag ligada). Validado pelo Lucas: fornecedor 187 (17 produtos) tela = espelho = Oracle.
+- Horários automáticos: implementados e retirados em 10/12/2026 (Lucas quer só manual por enquanto; histórico no commit 0bf2df3).
+- Pra ligar em produção (cada item com aprovação): backup do Turso, migrations 001 e 002 no Turso, agente instalado no servidor Linux da Kem (`.env` criado lá, `SYNC_PERMITIR_REMOTO=1`), `WINTHOR_INTEGRACAO_ATIVA=true` no Render ("Save only"), merge + push (Render + Vercel).
 
 **Fase 2 — Cargas, pedidos e itens**
 - Etapa `cargas` com assinatura, pedidos e itens; classificação de carga; ondas.

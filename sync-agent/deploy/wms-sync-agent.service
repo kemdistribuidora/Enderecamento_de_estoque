@@ -1,0 +1,29 @@
+# Agente WinThor sob demanda (servidor Linux da Kem). Instalacao: sync-agent/README.md,
+# secao "Instalar no servidor Linux da Kem".
+# So espera pedido do WMS (sync_pedidos no Turso) e consulta o Oracle quando ha pedido.
+[Unit]
+Description=WMS Kem - agente WinThor sob demanda
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wms-agente
+Group=wms-agente
+WorkingDirectory=/opt/wms-sync-agent
+# .env lido pelo proprio agente em /opt/wms-sync-agent/.env (dono wms-agente, chmod 600)
+ExecStart=/usr/bin/env node --import tsx src/index.ts sob-demanda
+Restart=always
+RestartSec=10
+# SIGTERM: termina a busca em andamento e sai
+TimeoutStopSec=60
+
+# Endurecimento: so escreve na pasta dados/ (lock)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/wms-sync-agent/dados
+
+[Install]
+WantedBy=multi-user.target

@@ -8,6 +8,7 @@ import {
   previaDoEspelho,
   statusEspelho,
 } from '../services/winthor-espelho.service';
+import { lerPedido, pedirBusca, statusAgente } from '../services/winthor-pedidos.service';
 import {
   confirmarImportacao,
   ErroImportacao,
@@ -84,11 +85,26 @@ async function comErroEspelho<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-// GET /api/importacao/winthor/espelho/status -> { ativa, espelho?, config? }
+// GET /api/importacao/winthor/espelho/status -> { ativa, agente?, espelho?, config? }
 importacaoRouter.get('/winthor/espelho/status', async (_req, res) => {
   if (!integracaoWinthorAtiva()) return res.json({ ativa: false });
-  const [espelho, config] = await Promise.all([statusEspelho(), lerConfigWinthor()]);
-  res.json({ ativa: true, espelho, config });
+  const [agente, espelho, config] = await Promise.all([statusAgente(), statusEspelho(), lerConfigWinthor()]);
+  res.json({ ativa: true, agente, espelho, config });
+});
+
+// POST /api/importacao/winthor/espelho/buscar -> pedido pro agente consultar o WinThor agora
+// (ou o pedido em andamento, se ja tem um). A tela acompanha por GET .../pedido/:id.
+importacaoRouter.post('/winthor/espelho/buscar', async (_req, res) => {
+  exigirIntegracao();
+  res.json(await comErroEspelho(() => pedirBusca()));
+});
+
+// GET /api/importacao/winthor/espelho/pedido/:id -> { id, status, erro, ... }
+importacaoRouter.get('/winthor/espelho/pedido/:id', async (req, res) => {
+  exigirIntegracao();
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) throw new ErroHttp(400, 'id invalido');
+  res.json(await comErroEspelho(() => lerPedido(id)));
 });
 
 // POST /api/importacao/winthor/espelho/previa { codprod?, codfornec? } -> igual previa do CSV, NAO grava
@@ -103,7 +119,7 @@ importacaoRouter.post('/winthor/espelho/confirmar', async (req, res) => {
   res.json(await comErroEspelho(() => confirmarDoEspelho(normalizarFiltros(req.body ?? {}))));
 });
 
-// GET/PUT /api/importacao/winthor/config { horarios_automaticos?, sem_baixa_inicio?, sem_baixa_fim? }
+// GET/PUT /api/importacao/winthor/config { sem_baixa_inicio?, sem_baixa_fim? }
 importacaoRouter.get('/winthor/config', async (_req, res) => {
   exigirIntegracao();
   res.json(await lerConfigWinthor());

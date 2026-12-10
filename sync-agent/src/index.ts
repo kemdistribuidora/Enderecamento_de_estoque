@@ -4,6 +4,8 @@
 //                             --etapa=estoque,produtos)
 //   npm run sync:loop         ciclo a cada SYNC_INTERVALO_SEGUNDOS (SYNC_INTERVALO_ONDA_SEGUNDOS na
 //                             janela de onda), so dentro de SYNC_HORARIO
+//   npm run sob-demanda      (producao) espera pedido do WMS em sync_pedidos e so entao consulta
+//                             o Oracle; sinal de vida em sync_agente. Roda como servico (systemd)
 //   npm run status            checkpoints, ultimas execucoes, linhas por tabela
 //   npm run testar:conexao    (SYNC_MODE=oracle) conecta e le 1 linha de cada consulta
 //   npm run comparar:d860 -- arquivo.csv   confere o espelho contra um CSV da D860
@@ -17,8 +19,10 @@ import { FonteMock, carregarDadosMock } from './fonte/mock';
 import { FonteOracle } from './fonte/oracle';
 import { CHAVE_INICIAL, DT_INICIAL, type FonteDados } from './fonte/tipos';
 import { logConsole as log, mensagemDeErro } from './log';
+import { INTERVALO_SINAL_MS, atenderPedidos, encerrarPedidosOrfaos, registrarSinal } from './sob-demanda';
 import { executarCiclo, modoDoCiclo } from './sync';
 import { corrigirEncoding, temEncodingDuplo } from './util/encoding';
+import { isoLocal } from './util/datas';
 import { adquirirLock } from './util/lock';
 
 export function criarFonte(cfg: Config): FonteDados {
@@ -121,6 +125,65 @@ async function cmdLoop(cfg: Config): Promise<void> {
   destino.fechar();
   lock.liberar();
   log.info('[loop] encerrado');
+}
+
+async function cmdSobDemanda(cfg: Config): Promise<void> {
+  const lock = adquirirLock(ARQUIVO_LOCK);
+  const destino = Destino.abrir(cfg);
+  await destino.verificarMigracao();
+  await destino.verificarOrigem(cfg.modo);
+  const temPedidos = await destino.db.execute(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_pedidos'`);
+  if (temPedidos.rows.length === 0) throw new Error('tabela sync_pedidos nao existe neste destino: rode "npm run migrate" antes');
+  const fonte = criarFonte(cfg);
+  let parar = false;
+  let acordar: (() => void) | null = null;
+  const pedirParada = () => {
+    if (parar) process.exit(1);
+    parar = true;
+    log.aviso('[sob-demanda] parando: termina a busca atual e sai');
+    acordar?.();
+  };
+  process.on('SIGINT', pedirParada);
+  process.on('SIGTERM', pedirParada); // systemctl stop
+
+  const partida = new Date();
+  const orfaos = await encerrarPedidosOrfaos(destino, partida);
+  if (orfaos) log.aviso(`[sob-demanda] ${orfaos} pedido(s) que estavam executando marcados como erro (agente reiniciou)`);
+  await registrarSinal(destino, partida, isoLocal(partida));
+  let ultimoSinal = partida.getTime();
+  log.info(`[sob-demanda] fonte=${descreverFonte(cfg)} destino=${destino.descricao} olhando pedidos a cada ${cfg.intervaloPedidosSeg}s`);
+
+  let ultimoErro = '';
+  while (!parar) {
+    try {
+      const agora = new Date();
+      if (agora.getTime() - ultimoSinal >= INTERVALO_SINAL_MS) {
+        await registrarSinal(destino, agora);
+        ultimoSinal = agora.getTime();
+      }
+      await atenderPedidos(fonte, destino, cfg, log, agora, () => parar);
+      if (ultimoErro) log.info('[sob-demanda] destino voltou');
+      ultimoErro = '';
+    } catch (e) {
+      // ex.: Turso fora do ar: loga so quando a mensagem muda, tenta de novo no proximo giro
+      const msg = mensagemDeErro(e);
+      if (msg !== ultimoErro) log.erro(`[sob-demanda] ${msg}`);
+      ultimoErro = msg;
+    }
+    if (parar) break;
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, cfg.intervaloPedidosSeg * 1000);
+      acordar = () => {
+        clearTimeout(t);
+        resolve();
+      };
+    });
+    acordar = null;
+  }
+  await fonte.fechar();
+  destino.fechar();
+  lock.liberar();
+  log.info('[sob-demanda] encerrado');
 }
 
 async function cmdStatus(cfg: Config): Promise<void> {
@@ -259,6 +322,8 @@ async function main(): Promise<void> {
       return;
     case 'loop':
       return cmdLoop(cfg);
+    case 'sob-demanda':
+      return cmdSobDemanda(cfg);
     case 'status':
       return cmdStatus(cfg);
     case 'testar-conexao':
@@ -268,7 +333,7 @@ async function main(): Promise<void> {
       process.exitCode = await cmdCompararD860(cfg, resto);
       return;
     default:
-      console.log('uso: tsx src/index.ts <migrate | once [--forcar] [--completa] [--etapa=a,b] | loop | status | testar-conexao | comparar-d860 arquivo.csv>');
+      console.log('uso: tsx src/index.ts <migrate | once [--forcar] [--completa] [--etapa=a,b] | loop | sob-demanda | status | testar-conexao | comparar-d860 arquivo.csv>');
       process.exitCode = 1;
   }
 }

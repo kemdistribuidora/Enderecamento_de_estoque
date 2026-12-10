@@ -8,6 +8,7 @@
     "migrate": "tsx src/index.ts migrate",
     "sync:once": "tsx src/index.ts once",
     "sync:loop": "tsx src/index.ts loop",
+    "sob-demanda": "tsx src/index.ts sob-demanda",
     "status": "tsx src/index.ts status",
     "testar:conexao": "tsx src/index.ts testar-conexao",
     "comparar:d860": "tsx src/index.ts comparar-d860",

@@ -294,8 +294,8 @@ export function buscarItensImportacao(importacaoId: number): Promise<ItemHistori
   return requisicao(`${BASE_URL}/importacao/winthor/historico/${importacaoId}`).then((r) => handleJson(r));
 }
 
-// Espelho do WinThor (sync-agent) no lugar do CSV: espelha backend/src/services/winthor-espelho.service.ts
-// e config-winthor.service.ts. Desligado no backend por WINTHOR_INTEGRACAO_ATIVA (status { ativa: false }).
+// Espelho do WinThor (sync-agent) no lugar do CSV: espelha backend/src/services/winthor-espelho.service.ts,
+// winthor-pedidos.service.ts e config-winthor.service.ts. Desligado no backend por WINTHOR_INTEGRACAO_ATIVA (status { ativa: false }).
 export interface StatusEspelhoWinthor {
   utilizavel: boolean;
   motivo: string | null;
@@ -307,16 +307,30 @@ export interface StatusEspelhoWinthor {
 }
 
 export interface ConfigIntegracaoWinthor {
-  horarios_automaticos: string[];
   sem_baixa_inicio: string;
   sem_baixa_fim: string;
-  ultimo_slot_automatico: string | null;
-  ultimo_resultado_automatico: string | null;
   atualizado_em: string | null;
+}
+
+export interface StatusAgenteWinthor {
+  online: boolean;
+  ultimo_sinal: string | null;
+  motivo: string | null;
+}
+
+export interface PedidoBuscaWinthor {
+  id: number;
+  status: 'pendente' | 'executando' | 'ok' | 'erro' | 'expirado';
+  pedido_em: string;
+  iniciado_em: string | null;
+  concluido_em: string | null;
+  resumo: string | null;
+  erro: string | null;
 }
 
 export interface StatusIntegracaoWinthor {
   ativa: boolean;
+  agente?: StatusAgenteWinthor;
   espelho?: StatusEspelhoWinthor;
   config?: ConfigIntegracaoWinthor;
 }
@@ -333,6 +347,15 @@ export interface PreviaEspelhoWinthor extends PreviaImportacao {
 
 export function buscarStatusIntegracaoWinthor(): Promise<StatusIntegracaoWinthor> {
   return requisicao(`${BASE_URL}/importacao/winthor/espelho/status`).then((r) => handleJson(r));
+}
+
+// pede pro agente (servidor da Kem) consultar o WinThor agora; acompanhar com lerPedidoBuscaWinthor
+export function pedirBuscaWinthor(): Promise<PedidoBuscaWinthor> {
+  return requisicao(`${BASE_URL}/importacao/winthor/espelho/buscar`, { method: 'POST' }).then((r) => handleJson(r));
+}
+
+export function lerPedidoBuscaWinthor(id: number): Promise<PedidoBuscaWinthor> {
+  return requisicao(`${BASE_URL}/importacao/winthor/espelho/pedido/${id}`).then((r) => handleJson(r));
 }
 
 export function previaEspelhoWinthor(filtros: FiltrosWinthor): Promise<PreviaEspelhoWinthor> {
@@ -352,7 +375,7 @@ export function confirmarEspelhoWinthor(filtros: FiltrosWinthor): Promise<{ impo
 }
 
 export function salvarConfigIntegracaoWinthor(
-  config: Pick<ConfigIntegracaoWinthor, 'horarios_automaticos' | 'sem_baixa_inicio' | 'sem_baixa_fim'>
+  config: Pick<ConfigIntegracaoWinthor, 'sem_baixa_inicio' | 'sem_baixa_fim'>
 ): Promise<ConfigIntegracaoWinthor> {
   return requisicao(`${BASE_URL}/importacao/winthor/config`, {
     method: 'PUT',

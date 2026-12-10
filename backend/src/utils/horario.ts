@@ -1,5 +1,5 @@
 // Horario de Brasilia independente do fuso do servidor: o Render roda em UTC, entao
-// "17:30" da janela sem baixa automatica ou "07:30" da atualizacao automatica tem que ser
+// "17:30" da janela sem baixa automatica tem que ser
 // calculado em America/Sao_Paulo, nunca com getHours() do servidor.
 // Brasil sem horario de verao desde 2019: offset fixo -03:00 pra montar um instante.
 const FUSO = 'America/Sao_Paulo';
@@ -52,4 +52,9 @@ export function dentroDaJanela(inicio: string, fim: string, d = new Date()): boo
   const f = minutosDaHora(fim);
   if (i === f) return false; // janela vazia
   return i < f ? m >= i && m < f : m >= i || m < f;
+}
+
+// 'YYYY-MM-DDTHH:MM:SS-03:00' (mesmo formato das datas que o sync-agent grava)
+export function isoBrasilia(d = new Date()): string {
+  return new Date(d.getTime() - 3 * 3_600_000).toISOString().slice(0, 19) + OFFSET;
 }

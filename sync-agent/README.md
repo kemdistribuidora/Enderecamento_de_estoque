@@ -101,11 +101,50 @@ Simular queda do Oracle: `MOCK_FALHAR_NA_PAGINA=2 SYNC_PAGINA=2 npm run sync:onc
 6. Pedir ao DBA/TOTVS para conferir a sessão `MODULE = 'WMS-KEM-SYNC'` se quiserem.
 7. Só depois de aprovado: `migrate` no Turso e apontar `TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN` com `SYNC_PERMITIR_REMOTO=1`.
 
-### Instalar na máquina da Kem / VPS (Fase 6)
+## Produção: sob demanda (`npm run sob-demanda`)
 
-- Node 20+ e uma cópia da pasta `sync-agent` com o `.env`.
-- `npm run sync:loop` como tarefa agendada do Windows ("ao iniciar", reiniciar se falhar) ou serviço via NSSM.
-- Monitoramento: `sync_checkpoints.ultima_execucao_ok` parado = agente parado ou Oracle fora.
+O WMS (Render) não alcança o Oracle (só IP liberado pela TOTVS). Em produção o agente **não fica consultando o Oracle**: ele espera pedido.
+
+1. Operador clica **Buscar no WinThor** na tela de importação: o backend grava um pedido em `sync_pedidos`.
+2. O agente olha a fila no Turso a cada `SYNC_PEDIDOS_INTERVALO_SEGUNDOS` (padrão 5 s, 1 SELECT mínimo, sem tocar no Oracle).
+3. Achou pedido: conecta no Oracle, roda 1 ciclo (estoque + produtos incremental; completa na 1ª busca do dia), fecha a conexão e marca o pedido `ok`/`erro`. Vários cliques juntos = 1 consulta só.
+4. A tela acompanha o pedido e, com `ok`, abre a prévia. Confirmar grava como no CSV.
+
+Sinal de vida em `sync_agente` a cada 60 s: sem sinal há 3 min, a tela mostra "agente fora do ar, use o CSV". Pedido não atendido em 2 min expira (agente não consulta o Oracle por ele depois). `SYNC_HORARIO` não vale aqui (sem pedido não há consulta). Tabelas: migration `002_pedidos_sob_demanda.sql`.
+
+`sync:loop` continua existindo para teste local, não é usado em produção.
+
+### Instalar no servidor Linux da Kem
+
+Pré-requisitos (conferir antes):
+
+```bash
+timeout 5 bash -c '</dev/tcp/201.157.221.84/1521' && echo ORACLE_OK   # porta da connect string
+curl -s -o /dev/null -w "%{http_code}
+" https://turso.tech               # saída HTTPS
+node -v                                                                  # 20 ou mais
+timedatectl | grep -i synchronized                                       # relógio certo
+```
+
+Instalação (como root):
+
+```bash
+useradd --system --home /opt/wms-sync-agent --shell /usr/sbin/nologin wms-agente
+mkdir -p /opt/wms-sync-agent
+# copiar a pasta sync-agent do repositório para /opt/wms-sync-agent (sem node_modules, sem dados/)
+cd /opt/wms-sync-agent && npm ci          # inclui tsx (roda o TypeScript direto)
+mkdir -p dados
+cp .env.example .env && nano .env      # preencher (ver abaixo)
+chown -R wms-agente:wms-agente /opt/wms-sync-agent && chmod 600 .env
+sudo -u wms-agente npm run testar:conexao   # 1 linha de cada consulta, não grava
+cp deploy/wms-sync-agent.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now wms-sync-agent
+journalctl -u wms-sync-agent -f             # log
+```
+
+`.env` de produção: `SYNC_MODE=oracle`, `WINTHOR_DB_USER`, `WINTHOR_DB_PASSWORD`, `WINTHOR_DB_CONNECT_STRING`, `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` (mesmo banco do Render) e `SYNC_PERMITIR_REMOTO=1`. Credenciais só nesse arquivo, nunca no repositório.
+
+Atualizar o agente: copiar a pasta nova, `npm ci`, `systemctl restart wms-sync-agent` (pedido que estava executando vira erro e o operador clica de novo).
 
 ## Economia (Turso free)
 
@@ -117,4 +156,4 @@ Simular queda do Oracle: `MOCK_FALHAR_NA_PAGINA=2 SYNC_PAGINA=2 npm run sync:onc
 
 - Alteração com data de alteração mais antiga que checkpoint - margem só entra na carga completa do dia seguinte.
 - Linha apagada no WinThor continua no espelho (o WinThor marca exclusão em vez de apagar: `DTEXCLUSAO`).
-- O app (backend/frontend) **ainda não lê** o espelho. Vai ler atrás da flag `WINTHOR_INTEGRACAO_ATIVA` (desligada por padrão) a partir da Fase 3.
+- O app lê o espelho só com `WINTHOR_INTEGRACAO_ATIVA=true` no backend (botão Buscar no WinThor na tela de importação). Sem atualização automática por horário por enquanto: só no clique.

@@ -17,6 +17,7 @@ import { ENTIDADES } from '../src/entidades';
 import { FonteMock, carregarDadosMock, type DadosMock, type OpcoesMock } from '../src/fonte/mock';
 import { CHAVE_INICIAL, DT_INICIAL } from '../src/fonte/tipos';
 import { logSilencioso } from '../src/log';
+import { PEDIDO_EXPIRA_MS, atenderPedidos, encerrarPedidosOrfaos, registrarSinal } from '../src/sob-demanda';
 import { montarConsultaPagina } from '../src/oracle/consultas';
 import { garantirSomenteLeitura } from '../src/oracle/somente-leitura';
 import { entidadeVencida, executarCiclo, modoDoCiclo, precisaCompleta, type OpcoesCiclo, type ResumoCiclo } from '../src/sync';
@@ -360,6 +361,54 @@ async function main(): Promise<void> {
   }
   checar(!misturou, 'banco com dados de mock recusa SYNC_MODE=oracle (nao mistura origem)');
   dc.fechar();
+
+  // ---------------------------------------------------------------------------------------
+  console.log('\n15. Sob demanda: so consulta o Oracle quando o WMS pede');
+  const dp = await novoDestino('pedidos', false);
+  const fp = mock(dadosFrescos());
+  let aberturas = 0;
+  const abrirOriginal = fp.abrir.bind(fp);
+  fp.abrir = async () => {
+    aberturas++;
+    return abrirOriginal();
+  };
+  const pedir = (quando: Date) => dp.db.execute({ sql: `INSERT INTO sync_pedidos (pedido_em) VALUES (?)`, args: [isoLocal(quando)] });
+  const p0 = await atenderPedidos(fp, dp, cfg, logSilencioso, DIA1_16H);
+  checar(p0.status === null && aberturas === 0 && (await contar(dp, 'winthor_estoque')) === 0, 'sem pedido: nao abre o Oracle nem grava');
+  await pedir(mais(DIA1_16H, -0.5));
+  await pedir(DIA1_16H); // 2 cliques seguidos = 1 consulta so
+  const p1 = await atenderPedidos(fp, dp, cfg, logSilencioso, DIA1_16H);
+  checar(p1.status === 'ok' && p1.atendidos.length === 2 && aberturas === 1, '2 pedidos pendentes atendidos com 1 consulta');
+  checar(
+    (await contar(dp, 'sync_pedidos', `WHERE status = 'ok' AND resumo LIKE '%estoque completa ok%'`)) === 2,
+    '1a busca do dia: completa, pedidos ok com resumo',
+  );
+  checar((await contar(dp, 'winthor_estoque')) > 0 && (await contar(dp, 'winthor_produtos')) > 0, 'espelho carregado');
+  await pedir(mais(DIA1_16H, 9));
+  const p2 = await atenderPedidos(fp, dp, cfg, logSilencioso, mais(DIA1_16H, 10));
+  const resumo2 = String(await valor(dp, `SELECT resumo FROM sync_pedidos ORDER BY id DESC LIMIT 1`));
+  checar(
+    p2.status === 'ok' && resumo2.includes('estoque incremental ok') && resumo2.includes('produtos incremental ok'),
+    'busca seguinte: incremental de estoque e produtos (forcado, sem esperar 1 h)',
+  );
+  await pedir(mais(DIA1_16H, 20));
+  const p3 = await atenderPedidos(fp, dp, cfg, logSilencioso, mais(DIA1_16H, 20 + PEDIDO_EXPIRA_MS / 60_000 + 1));
+  checar(p3.status === null && p3.expirados.length === 1 && aberturas === 2, 'pedido velho (ninguem esperando) expira sem consultar o Oracle');
+  const fqp = mock(dadosFrescos(), { falharNaPagina: 1 });
+  await pedir(mais(DIA1_16H, 30));
+  const p4 = await atenderPedidos(fqp, dp, cfg, logSilencioso, mais(DIA1_16H, 30));
+  const ultimo = (await dp.db.execute(`SELECT status, erro FROM sync_pedidos ORDER BY id DESC LIMIT 1`)).rows[0];
+  checar(p4.status === 'erro' && ultimo.status === 'erro' && String(ultimo.erro ?? '').length > 0, 'Oracle caiu: pedido marcado erro com a mensagem');
+  await dp.db.execute({ sql: `INSERT INTO sync_pedidos (pedido_em, status) VALUES (?, 'executando')`, args: [isoLocal(DIA1_16H)] });
+  checar((await encerrarPedidosOrfaos(dp, DIA1_16H)) === 1, 'agente reiniciado: pedido que estava executando vira erro');
+  await registrarSinal(dp, DIA1_16H, isoLocal(DIA1_16H));
+  await registrarSinal(dp, mais(DIA1_16H, 1));
+  const sinal = (await dp.db.execute(`SELECT ultimo_sinal, iniciado_em FROM sync_agente`)).rows[0];
+  checar(
+    sinal.ultimo_sinal === isoLocal(mais(DIA1_16H, 1)) && sinal.iniciado_em === isoLocal(DIA1_16H),
+    'sinal de vida atualiza e guarda a partida',
+  );
+  dp.fechar();
 
   console.log(`\n${ok} ok, ${falhas} falha(s)`);
   if (falhas > 0) process.exitCode = 1;

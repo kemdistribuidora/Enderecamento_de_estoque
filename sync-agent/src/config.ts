@@ -29,6 +29,7 @@ export interface Config {
   tamanhoPagina: number;
   intervaloSeg: number;
   intervaloOndaSeg: number;
+  intervaloPedidosSeg: number; // modo sob-demanda: de quanto em quanto tempo olha se tem pedido
   janelaOnda: Faixa;
   horario: Faixa | null; // null = 24h
   // 0 = roda em todo ciclo
@@ -119,6 +120,7 @@ export function carregarConfig(env: Env = process.env): Config {
     tamanhoPagina: inteiro(env, 'SYNC_PAGINA', 500, 1),
     intervaloSeg: inteiro(env, 'SYNC_INTERVALO_SEGUNDOS', 60, 5),
     intervaloOndaSeg: inteiro(env, 'SYNC_INTERVALO_ONDA_SEGUNDOS', 30, 5),
+    intervaloPedidosSeg: inteiro(env, 'SYNC_PEDIDOS_INTERVALO_SEGUNDOS', 5, 2),
     janelaOnda: faixa(env, 'SYNC_JANELA_ONDA_INICIO', 'SYNC_JANELA_ONDA_FIM', '17:30', '20:30'),
     horario,
     intervaloEtapaMin,

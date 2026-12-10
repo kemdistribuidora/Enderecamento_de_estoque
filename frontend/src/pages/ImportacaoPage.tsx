@@ -8,6 +8,8 @@ import {
   confirmarEspelhoWinthor,
   confirmarImportacaoWinthor,
   FiltrosWinthor,
+  lerPedidoBuscaWinthor,
+  pedirBuscaWinthor,
   ImportacaoResumo,
   PosicaoProduto,
   PreviaImportacao,
@@ -88,6 +90,8 @@ export default function ImportacaoPage() {
   const [filtrosWinthor, setFiltrosWinthor] = useState<FiltrosWinthor>({});
   // integracao WinThor: { ativa: false } (flag desligada no backend) esconde o painel
   const [integracao, setIntegracao] = useState<StatusIntegracaoWinthor | null>(null);
+  // texto do botao enquanto a busca no WinThor anda (pedido -> agente -> previa)
+  const [etapaWinthor, setEtapaWinthor] = useState<string | null>(null);
 
   function carregarHistorico() {
     buscarHistoricoImportacoes()
@@ -115,11 +119,37 @@ export default function ImportacaoPage() {
     setFonte(null);
   }
 
+  // O backend nao alcanca o Oracle: pede pro agente (servidor da Kem) buscar, espera o pedido
+  // ficar ok e so entao monta a previa com o dado recem-buscado.
+  async function buscarNoWinthor() {
+    setEtapaWinthor('Pedindo ao WinThor...');
+    const pedido = await pedirBuscaWinthor();
+    const limite = Date.now() + ESPERA_AGENTE_MS;
+    let atual = pedido;
+    while (atual.status === 'pendente' || atual.status === 'executando') {
+      if (Date.now() > limite) {
+        throw new Error('O agente do WinThor não respondeu em 1 minuto. Tente de novo ou use o arquivo CSV.');
+      }
+      setEtapaWinthor(atual.status === 'pendente' ? 'Aguardando o agente...' : 'Lendo o WinThor...');
+      await new Promise((r) => setTimeout(r, 1500));
+      atual = await lerPedidoBuscaWinthor(pedido.id);
+    }
+    if (atual.status !== 'ok') {
+      throw new Error(
+        atual.status === 'expirado'
+          ? 'O agente do WinThor não pegou a busca a tempo. Tente de novo ou use o arquivo CSV.'
+          : `Busca no WinThor falhou: ${atual.erro ?? 'erro desconhecido'}. Tente de novo ou use o arquivo CSV.`
+      );
+    }
+  }
+
   async function handleAnalisarWinthor(filtros: FiltrosWinthor) {
     selecionarArquivo(null);
     setVersaoInput((v) => v + 1);
     setProcessando(true);
     try {
+      await buscarNoWinthor();
+      setEtapaWinthor('Montando a prévia...');
       const resultado = await previaEspelhoWinthor(filtros);
       setPrevia(resultado);
       setFiltrosWinthor(resultado.filtros);
@@ -128,6 +158,7 @@ export default function ImportacaoPage() {
       setErro(err.message ?? 'Erro ao ler o WinThor.');
     } finally {
       setProcessando(false);
+      setEtapaWinthor(null);
       carregarIntegracao();
     }
   }
@@ -180,11 +211,13 @@ export default function ImportacaoPage() {
         </p>
       </div>
 
-      {integracao?.ativa && integracao.espelho && integracao.config && (
+      {integracao?.ativa && integracao.agente && integracao.espelho && integracao.config && (
         <PainelWinthor
+          agente={integracao.agente}
           espelho={integracao.espelho}
           config={integracao.config}
           processando={processando}
+          etapa={etapaWinthor}
           onAnalisar={handleAnalisarWinthor}
           onConfigSalva={(config) => setIntegracao({ ...integracao, config })}
         />
@@ -609,16 +642,23 @@ function HistoricoImportacoes({ historico }: { historico: ImportacaoResumo[] }) 
   );
 }
 
+// busca no WinThor: quanto esperar o agente (ele olha a fila a cada ~5 s e a busca leva ~2 s)
+const ESPERA_AGENTE_MS = 60_000;
+
 function PainelWinthor({
+  agente,
   espelho,
   config,
   processando,
+  etapa,
   onAnalisar,
   onConfigSalva,
 }: {
+  agente: NonNullable<StatusIntegracaoWinthor['agente']>;
   espelho: NonNullable<StatusIntegracaoWinthor['espelho']>;
   config: ConfigIntegracaoWinthor;
   processando: boolean;
+  etapa: string | null;
   onAnalisar: (filtros: FiltrosWinthor) => void;
   onConfigSalva: (config: ConfigIntegracaoWinthor) => void;
 }) {
@@ -629,14 +669,15 @@ function PainelWinthor({
     <div className="panel max-w-2xl p-5">
       <h2 className="font-display text-lg font-bold text-steel-900">Atualizar do WinThor</h2>
       <p className="mt-1 text-sm text-ink-600">
-        Lê produtos e saldo direto do WinThor (mesma consulta da D860), sem gerar arquivo. Filtros vazios = todos os produtos.
+        Busca produtos e saldo no WinThor na hora do clique (mesma consulta da D860), sem gerar arquivo. Filtros vazios = todos
+        os produtos.
       </p>
-      {espelho.utilizavel ? (
-        <p className="mt-2 text-xs text-steel-400">
-          Dados do WinThor de {formatarDataHora(espelho.estoque_sincronizado_em)} (há {espelho.idade_minutos} min).
-        </p>
+      {!agente.online ? (
+        <p className="mt-2 text-sm text-signal-red600">{agente.motivo}</p>
       ) : (
-        <p className="mt-2 text-sm text-signal-red600">{espelho.motivo}</p>
+        espelho.estoque_sincronizado_em && (
+          <p className="mt-2 text-xs text-steel-400">Última busca: {formatarDataHora(espelho.estoque_sincronizado_em)}.</p>
+        )
       )}
       {espelho.aviso && <p className="mt-1 text-xs text-signal-amber600">{espelho.aviso}</p>}
 
@@ -654,12 +695,12 @@ function PainelWinthor({
       <button
         type="button"
         onClick={() => onAnalisar({ codfornec: codfornec.trim() || null, codprod: codprod.trim() || null })}
-        disabled={processando}
+        disabled={processando || !agente.online}
         className="mt-3 btn-primary"
       >
-        {processando ? 'Lendo WinThor...' : 'Analisar WinThor'}
+        {etapa ?? 'Buscar no WinThor'}
       </button>
-      <p className="mt-2 text-xs text-steel-400">Analisar não grava nada. Você confere a prévia e depois confirma.</p>
+      <p className="mt-2 text-xs text-steel-400">Buscar não grava nada no estoque. Você confere a prévia e depois confirma.</p>
 
       <ConfigWinthor key={config.atualizado_em ?? 'padrao'} config={config} onSalva={onConfigSalva} />
     </div>
@@ -667,7 +708,6 @@ function PainelWinthor({
 }
 
 function ConfigWinthor({ config, onSalva }: { config: ConfigIntegracaoWinthor; onSalva: (c: ConfigIntegracaoWinthor) => void }) {
-  const [horarios, setHorarios] = useState(config.horarios_automaticos.join(', '));
   const [inicio, setInicio] = useState(config.sem_baixa_inicio);
   const [fim, setFim] = useState(config.sem_baixa_fim);
   const [salvando, setSalvando] = useState(false);
@@ -679,7 +719,6 @@ function ConfigWinthor({ config, onSalva }: { config: ConfigIntegracaoWinthor; o
     try {
       onSalva(
         await salvarConfigIntegracaoWinthor({
-          horarios_automaticos: horarios.split(/[\s,;]+/).filter(Boolean),
           sem_baixa_inicio: inicio,
           sem_baixa_fim: fim,
         })
@@ -694,17 +733,9 @@ function ConfigWinthor({ config, onSalva }: { config: ConfigIntegracaoWinthor; o
   return (
     <details className="mt-4 border-t border-steel-600/15 pt-3 text-sm">
       <summary className="cursor-pointer font-medium text-steel-700">
-        Atualização automática:{' '}
-        {config.horarios_automaticos.length > 0 ? config.horarios_automaticos.join(', ') : 'desligada (só manual)'}
+        Sem baixa automática da sobra: {config.sem_baixa_inicio} às {config.sem_baixa_fim}
       </summary>
       <div className="mt-3 space-y-3">
-        <label className="block">
-          <span className="mb-1 block font-medium text-ink-600">Atualizar todos os produtos sozinho às</span>
-          <input className="input" value={horarios} onChange={(e) => setHorarios(e.target.value)} placeholder="ex: 07:30, 12:00 (vazio = só manual)" />
-          <span className="mt-1 block text-xs text-steel-400">
-            Só roda com o servidor acordado (seg a sáb, 8h às 20h): horário perdido roda quando ele acordar, no mesmo dia.
-          </span>
-        </label>
         <div>
           <span className="mb-1 block font-medium text-ink-600">Sem baixa automática da sobra entre</span>
           <div className="flex items-center gap-2">
@@ -717,9 +748,6 @@ function ConfigWinthor({ config, onSalva }: { config: ConfigIntegracaoWinthor; o
             alerta (vale também para o arquivo).
           </span>
         </div>
-        {config.ultimo_resultado_automatico && (
-          <p className="text-xs text-steel-400">Última automática: {config.ultimo_resultado_automatico}</p>
-        )}
         <button type="button" onClick={salvar} disabled={salvando} className="btn-secondary">
           {salvando ? 'Salvando...' : 'Salvar'}
         </button>

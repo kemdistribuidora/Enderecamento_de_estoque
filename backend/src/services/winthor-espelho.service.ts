@@ -3,9 +3,10 @@
 // ver docs/INTEGRACAO_WINTHOR.md 9.1): PCPRODUT LEFT JOIN PCEST na filial 1, saldo = QTESTGER,
 // filtros opcionais por produto e por fornecedor. A reconciliacao e a mesma do CSV
 // (importacao-winthor.service.ts).
-// Espelho velho nao serve: se o agente parou (PC desligado, Oracle fora), o saldo seria de
-// horas atras e geraria sobra/baixa falsa. Mais de LIMITE_MINUTOS sem sincronizar o estoque,
-// ou ultima execucao com erro = recusa, e a tela manda usar o CSV.
+// O espelho so e atualizado quando alguem clica "Buscar no WinThor" (winthor-pedidos.service:
+// o agente sob demanda sincroniza na hora). Espelho velho nao serve: saldo de horas atras
+// geraria sobra/baixa falsa. Mais de LIMITE_MINUTOS desde a ultima busca, ou ultima busca com
+// erro = recusa, e a tela pede pra buscar de novo (ou usar o CSV).
 // O app so LE as tabelas winthor_* e sync_checkpoints; quem grava e o agente.
 import { db } from '../db/client';
 import { arredondarQtd } from '../utils/quantidade';
@@ -22,7 +23,7 @@ import { motivoSemBaixaAutomatica } from './config-winthor.service';
 
 export const LIMITE_MINUTOS = 15;
 const FILIAL = '1'; // mesma filial fixa da D860 (E.CODFILIAL = 1)
-const PRODUTOS_AVISO_HORAS = 3; // produtos sincroniza de hora em hora
+const PRODUTOS_AVISO_HORAS = 3; // produtos sincroniza em toda busca: atraso aqui = erro repetido
 const TABELAS = ['winthor_produtos', 'winthor_estoque', 'sync_checkpoints'];
 const REGEX_CODIGO = /^\d{1,12}$/;
 
@@ -32,7 +33,7 @@ export interface StatusEspelho {
   utilizavel: boolean;
   motivo: string | null; // por que nao da pra usar (null quando utilizavel)
   aviso: string | null; // usavel, mas com ressalva
-  estoque_sincronizado_em: string | null; // ISO -03:00, ultima execucao ok do agente (estoque)
+  estoque_sincronizado_em: string | null; // ISO -03:00, ultima busca ok (estoque)
   produtos_sincronizado_em: string | null;
   idade_minutos: number | null;
   limite_minutos: number;
@@ -76,26 +77,29 @@ export async function statusEspelho(agora = new Date()): Promise<StatusEspelho> 
   };
 
   if (!status.estoque_sincronizado_em || !status.produtos_sincronizado_em) {
-    return { ...status, motivo: 'Agente de sincronizacao ainda nao completou a primeira carga do WinThor.' };
+    return { ...status, motivo: 'Nenhuma busca no WinThor feita ainda: clique em Buscar no WinThor.' };
   }
   const idadeMs = agora.getTime() - Date.parse(status.estoque_sincronizado_em);
   status.idade_minutos = Number.isFinite(idadeMs) ? Math.max(0, Math.floor(idadeMs / 60_000)) : null;
 
   if (estoque?.status === 'erro') {
-    return { ...status, motivo: 'Ultima sincronizacao do estoque com o WinThor deu erro. Use o arquivo CSV ate o agente voltar.' };
+    return {
+      ...status,
+      motivo: `Ultima busca no WinThor deu erro${estoque?.ultimo_erro ? `: ${String(estoque.ultimo_erro).slice(0, 200)}` : ''}. Busque de novo ou use o arquivo CSV.`,
+    };
   }
   if (status.idade_minutos == null || status.idade_minutos > LIMITE_MINUTOS) {
     return {
       ...status,
       motivo:
-        `Dados do WinThor desatualizados (ultima sincronizacao ha ${status.idade_minutos ?? '?'} min, limite ${LIMITE_MINUTOS}). ` +
-        `Agente parado ou sem acesso ao WinThor: use o arquivo CSV.`,
+        `Dados do WinThor desatualizados (ultima busca ha ${status.idade_minutos ?? '?'} min, limite ${LIMITE_MINUTOS}). ` +
+        `Clique em Buscar no WinThor de novo.`,
     };
   }
 
   const idadeProdutosMs = agora.getTime() - Date.parse(status.produtos_sincronizado_em);
   if (produtos?.status === 'erro' || !(idadeProdutosMs <= PRODUTOS_AVISO_HORAS * 3_600_000)) {
-    status.aviso = 'Cadastro de produtos do WinThor com sincronizacao atrasada: produto cadastrado nas ultimas horas pode nao aparecer.';
+    status.aviso = 'Cadastro de produtos do WinThor nao atualizou nas ultimas buscas: produto cadastrado recentemente pode nao aparecer.';
   }
   return { ...status, utilizavel: true };
 }
@@ -195,22 +199,20 @@ export async function previaDoEspelho(filtros: FiltrosEspelho, agora = new Date(
 }
 
 // Nome gravado no historico de importacoes (coluna nome_arquivo): de onde veio + hora do dado.
-export function nomeImportacaoEspelho(status: StatusEspelho, filtros: FiltrosEspelho, automatico: string | null): string {
+export function nomeImportacaoEspelho(status: StatusEspelho, filtros: FiltrosEspelho): string {
   const horaDado = status.estoque_sincronizado_em ? horaBrasilia(new Date(status.estoque_sincronizado_em)) : '?';
-  const partes = [automatico ? `WinThor automatico ${automatico}` : 'WinThor', `(dados de ${horaDado})`];
+  const partes = ['WinThor', `(dados de ${horaDado})`];
   if (filtros.codprod) partes.push(`produto ${filtros.codprod}`);
   if (filtros.codfornec) partes.push(`fornecedor ${filtros.codfornec}`);
   return partes.join(' ');
 }
 
-// automatico = 'HH:MM' do horario configurado (agendador) ou null (botao na tela)
 export async function confirmarDoEspelho(
   filtros: FiltrosEspelho,
-  automatico: string | null = null,
   agora = new Date()
 ): Promise<{ importacao_id: number; previa: PreviaEspelho }> {
   const { status, parse, opcoes } = await prepararEspelho(filtros, agora);
-  const nome = nomeImportacaoEspelho(status, filtros, automatico);
+  const nome = nomeImportacaoEspelho(status, filtros);
   const { importacao_id, previa } = await confirmarDeProdutos(parse, nome, opcoes);
   return { importacao_id, previa: { ...previa, espelho: status, filtros } };
 }
