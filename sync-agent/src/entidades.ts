@@ -1,20 +1,22 @@
-// Entidades sincronizadas: de qual consulta do WinThor vem, pra qual tabela espelho vai e
-// como cada coluna e convertida. Os nomes de coluna do LADO WINTHOR (campo `origem`) sao
-// HIPOTESES ate rodar queries/exploracao.sql: se algum nao existir, corrige aqui e em
-// src/oracle/consultas.ts (os aliases do SELECT tem que bater com `origem`).
+// Etapas sincronizadas: de qual consulta do WinThor vem, pra qual tabela espelho vai e como
+// cada coluna e convertida. Colunas do LADO WINTHOR (campo `origem`) foram validadas no banco
+// de producao em 10/12/2026 (docs/INTEGRACAO_WINTHOR.md secao 3), exceto onde marcado.
+//
+// Fase 1: estoque e produtos. Cargas/pedidos/itens entram na Fase 2.
 import { createHash } from 'crypto';
+import { oracleParaIso } from './util/datas';
+import { corrigirEncoding } from './util/encoding';
 
-export type NomeEntidade = 'produtos' | 'embalagens' | 'estoque' | 'lotes' | 'pedidos' | 'cargas';
+export type NomeEntidade = 'estoque' | 'produtos';
 
-// ordem de execucao: cadastro antes de movimento
-export const ENTIDADES: NomeEntidade[] = ['produtos', 'embalagens', 'estoque', 'lotes', 'pedidos', 'cargas'];
+// ordem de execucao do ciclo (secao 8.2): estoque -> (cargas, Fase 2) -> produtos
+export const ENTIDADES: NomeEntidade[] = ['estoque', 'produtos'];
 
-// incremental = por data de alteracao, com checkpoint (dt, chave) persistido
-// snapshot    = le tudo (filtrado por filial) a cada execucao; compara hash e grava so o que mudou
-// janela      = le uma janela movel (ex.: pedidos dos ultimos N dias + abertos), mesma logica do snapshot
-export type ModoSync = 'incremental' | 'snapshot' | 'janela';
+// incremental = so o que mudou desde o checkpoint (menos a margem), ordenado por data
+// completa     = tudo da filial (1a execucao, 1x por dia e sob demanda); pega linha com data NULL
+export type ModoSync = 'incremental' | 'completa';
 
-type TipoColuna = 'codigo' | 'texto' | 'numero' | 'data';
+type TipoColuna = 'codigo' | 'texto' | 'numero' | 'qtd' | 'data';
 
 interface Coluna {
   destino: string; // coluna da tabela espelho
@@ -22,16 +24,18 @@ interface Coluna {
   tipo: TipoColuna;
 }
 
+export type Valor = string | number | null;
+
 export interface DefTabela {
   tabela: string;
   colunas: Coluna[];
+  // colunas calculadas pelo agente a partir das convertidas (entram no hash)
+  derivadas: Array<{ destino: string; calcular: (v: Record<string, Valor>) => Valor }>;
 }
 
 // Linha como vem da fonte: colunas com nome Oracle (maiusculo) + CHAVE_REF (texto ordenavel,
-// identifica a linha) + DT_REF (so no modo incremental, 'YYYY-MM-DD HH24:MI:SS').
-export type LinhaFonte = Record<string, unknown> & { CHAVE_REF: string; DT_REF?: string };
-
-export type Valor = string | number | null;
+// identifica a linha) + DT_REF (data de alteracao no formato do Oracle, ordena o incremental).
+export type LinhaFonte = Record<string, unknown> & { CHAVE_REF: string; DT_REF: string };
 
 // Linha pronta pra gravar no espelho: chave + colunas + hash do conteudo.
 export interface LinhaEspelho {
@@ -42,125 +46,69 @@ export interface LinhaEspelho {
 
 const c = (destino: string, origem: string, tipo: TipoColuna): Coluna => ({ destino, origem, tipo });
 
-export const TABELAS: Record<NomeEntidade | 'pedidos_itens', DefTabela> = {
-  produtos: {
-    tabela: 'winthor_produtos',
-    colunas: [
-      c('codprod', 'CODPROD', 'codigo'),
-      c('descricao', 'DESCRICAO', 'texto'),
-      c('embalagem', 'EMBALAGEM', 'texto'),
-      c('unidade', 'UNIDADE', 'texto'),
-      c('qtunitcx', 'QTUNITCX', 'numero'),
-      c('pesobruto', 'PESOBRUTO', 'numero'),
-      c('pesoliq', 'PESOLIQ', 'numero'),
-      c('altura_m', 'ALTURAM3', 'numero'),
-      c('largura_m', 'LARGURAM3', 'numero'),
-      c('comprimento_m', 'COMPRIMENTOM3', 'numero'),
-      c('volume_m3', 'VOLUME', 'numero'),
-      c('codauxiliar', 'CODAUXILIAR', 'codigo'),
-      c('codfornec', 'CODFORNEC', 'codigo'),
-      c('codepto', 'CODEPTO', 'codigo'),
-      c('codsec', 'CODSEC', 'codigo'),
-      c('dtcadastro', 'DTCADASTRO', 'data'),
-      c('dtexclusao', 'DTEXCLUSAO', 'data'),
-      c('dt_alteracao', 'DTULTALTER', 'data'),
-    ],
-  },
-  embalagens: {
-    tabela: 'winthor_embalagens',
-    colunas: [
-      c('codfilial', 'CODFILIAL', 'codigo'),
-      c('codauxiliar', 'CODAUXILIAR', 'codigo'),
-      c('codprod', 'CODPROD', 'codigo'),
-      c('embalagem', 'EMBALAGEM', 'texto'),
-      c('unidade', 'UNIDADE', 'texto'),
-      c('qtunit', 'QTUNIT', 'numero'),
-    ],
-  },
+// 4 casas e o maximo do WinThor (KG); 6 so tira o ruido do float (278.1417 - 23.099)
+export const arredondarQtd = (n: number): number => Math.round(n * 1e6) / 1e6;
+
+const num = (v: Valor): number => (typeof v === 'number' ? v : 0);
+
+export const TABELAS: Record<NomeEntidade, DefTabela> = {
   estoque: {
     tabela: 'winthor_estoque',
     colunas: [
       c('codfilial', 'CODFILIAL', 'codigo'),
       c('codprod', 'CODPROD', 'codigo'),
-      c('qtestger', 'QTESTGER', 'numero'),
-      c('qtreserv', 'QTRESERV', 'numero'),
-      c('qtbloqueada', 'QTBLOQUEADA', 'numero'),
-      c('qtpendente', 'QTPENDENTE', 'numero'),
-      c('qtindeniz', 'QTINDENIZ', 'numero'),
-      c('dtultent', 'DTULTENT', 'data'),
-      c('dtultsaida', 'DTULTSAIDA', 'data'),
+      c('qt_est_ger', 'QTESTGER', 'qtd'),
+      c('qt_est', 'QTEST', 'qtd'),
+      c('qt_reserv', 'QTRESERV', 'qtd'),
+      c('qt_bloqueada', 'QTBLOQUEADA', 'qtd'),
+      c('qt_pendente', 'QTPENDENTE', 'qtd'),
+      c('qt_indeniz', 'QTINDENIZ', 'qtd'),
+      c('dthora_ult_alt_disp', 'DTHORAULTALTDISP', 'data'),
+    ],
+    derivadas: [
+      {
+        // secao 3.1: disponivel = QTESTGER - QTRESERV - QTBLOQUEADA - QTPENDENTE
+        // Validado 10/12 (pendencia 1): bate com Qt.Estoque da tela (produto 3). QTINDENIZ
+        // NAO entra: ela ja esta dentro de QTBLOQUEADA (2006, 2064, 2077), descontar contaria 2x
+        destino: 'qt_disponivel_calc',
+        calcular: (v) => arredondarQtd(num(v.qt_est_ger) - num(v.qt_reserv) - num(v.qt_bloqueada) - num(v.qt_pendente)),
+      },
     ],
   },
-  lotes: {
-    tabela: 'winthor_lotes',
+  produtos: {
+    tabela: 'winthor_produtos',
     colunas: [
-      c('codfilial', 'CODFILIAL', 'codigo'),
       c('codprod', 'CODPROD', 'codigo'),
-      c('numlote', 'NUMLOTE', 'texto'),
-      c('dtfabricacao', 'DTFABRICACAO', 'data'),
-      c('dtvalidade', 'DTVALIDADE', 'data'),
-      c('qt', 'QT', 'numero'),
+      c('descricao', 'DESCRICAO', 'texto'),
+      c('unidade', 'UNIDADE', 'texto'),
+      c('embalagem', 'EMBALAGEM', 'texto'),
+      c('qtunitcx', 'QTUNITCX', 'numero'),
+      c('pesovariavel', 'PESOVARIAVEL', 'texto'),
+      c('tipo_estoque', 'TIPOESTOQUE', 'texto'),
+      c('peso_liq', 'PESOLIQ', 'numero'),
+      c('peso_bruto', 'PESOBRUTO', 'numero'),
+      c('codauxiliar', 'CODAUXILIAR', 'codigo'),
+      c('dt_cadastro', 'DTCADASTRO', 'data'),
+      c('dt_exclusao', 'DTEXCLUSAO', 'data'),
+      c('dt_ult_alter', 'DTULTALTER', 'data'), // validado 10/12: 100% preenchida, com hora
     ],
-  },
-  pedidos: {
-    tabela: 'winthor_pedidos',
-    colunas: [
-      c('numped', 'NUMPED', 'codigo'),
-      c('codfilial', 'CODFILIAL', 'codigo'),
-      c('data', 'DATA', 'data'),
-      c('codcli', 'CODCLI', 'codigo'),
-      c('cliente', 'CLIENTE', 'texto'),
-      c('posicao', 'POSICAO', 'texto'),
-      c('numcar', 'NUMCAR', 'codigo'),
-      c('dtfat', 'DTFAT', 'data'),
-      c('vltotal', 'VLTOTAL', 'numero'),
-      c('totpeso', 'TOTPESO', 'numero'),
-      c('numitens', 'NUMITENS', 'numero'),
-    ],
-  },
-  pedidos_itens: {
-    tabela: 'winthor_pedidos_itens',
-    colunas: [
-      c('numped', 'NUMPED', 'codigo'),
-      c('numseq', 'NUMSEQ', 'numero'),
-      c('codprod', 'CODPROD', 'codigo'),
-      c('qt', 'QT', 'numero'),
-      c('pvenda', 'PVENDA', 'numero'),
-      c('posicao', 'POSICAO', 'texto'),
-    ],
-  },
-  cargas: {
-    tabela: 'winthor_cargas',
-    colunas: [
-      c('numcar', 'NUMCAR', 'codigo'),
-      c('datamon', 'DATAMON', 'data'),
-      c('dtsaida', 'DTSAIDA', 'data'),
-      c('destino', 'DESTINO', 'texto'),
-      c('codmotorista', 'CODMOTORISTA', 'codigo'),
-      c('codveiculo', 'CODVEICULO', 'codigo'),
-      c('totpeso', 'TOTPESO', 'numero'),
-      c('totvolume', 'TOTVOLUME', 'numero'),
+    derivadas: [
+      // secao 3.6: so a flag PESOVARIAVEL decide peso variavel (PESOPECA etc. nao confiaveis)
+      { destino: 'peso_variavel', calcular: (v) => (v.pesovariavel === 'S' ? 1 : 0) },
+      { destino: 'ativo', calcular: (v) => (v.dt_exclusao === null ? 1 : 0) },
     ],
   },
 };
 
-export function modoDaEntidade(nome: NomeEntidade, produtosModo: 'incremental' | 'snapshot'): ModoSync {
-  switch (nome) {
-    case 'produtos':
-      return produtosModo;
-    case 'pedidos':
-    case 'cargas':
-      return 'janela';
-    default:
-      return 'snapshot';
-  }
+export function colunasDestino(def: DefTabela): string[] {
+  return [...def.colunas.map((col) => col.destino), ...def.derivadas.map((d) => d.destino)];
 }
 
 // ---- conversao de valores ------------------------------------------------------------
 // Dado do WinThor vai como esta (sem corrigir cadastro estranho): so normaliza tipo.
 
 function converter(v: unknown, tipo: TipoColuna, coluna: string): Valor {
-  if (v === null || v === undefined) return null;
+  if (v === null || v === undefined) return tipo === 'qtd' ? 0 : null;
   switch (tipo) {
     case 'codigo': {
       // NUMBER do Oracle (CODPROD 1234) vira texto "1234", igual produtos.codigo do WMS.
@@ -170,34 +118,35 @@ function converter(v: unknown, tipo: TipoColuna, coluna: string): Valor {
       return s === '' ? null : s;
     }
     case 'texto': {
-      const s = String(v).trim();
+      // corrige 'VIAMÃƒO' -> 'VIAMÃO' so quando o padrao de encoding duplo aparece (regra 7.7)
+      const s = corrigirEncoding(String(v).trim());
       return s === '' ? null : s;
     }
-    case 'numero': {
-      const n = typeof v === 'number' ? v : Number(String(v).trim());
+    case 'numero':
+    case 'qtd': {
+      const n = typeof v === 'number' ? v : Number(String(v).trim().replace(',', '.'));
       if (!Number.isFinite(n)) throw new Error(`coluna ${coluna}: valor numerico invalido "${String(v)}"`);
       return n;
     }
     case 'data': {
-      // consulta Oracle ja devolve TO_CHAR(..., 'YYYY-MM-DD HH24:MI:SS'): sem Date do JS,
-      // entao sem deslocamento de fuso
+      // consulta Oracle devolve TO_CHAR(..., 'YYYY-MM-DD HH24:MI:SS'): sem Date do JS no
+      // caminho, entao sem deslocamento de fuso. Grava ISO 8601 com -03:00.
       const s = String(v).trim();
-      if (s === '') return null;
-      if (!/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?$/.test(s)) throw new Error(`coluna ${coluna}: data fora do formato "${s}"`);
-      return s;
+      return s === '' ? null : oracleParaIso(s);
     }
   }
 }
 
-export function hashValores(valores: Record<string, Valor>, colunas: Coluna[]): string {
+export function hashValores(valores: Record<string, Valor>, colunas: string[]): string {
   const h = createHash('sha1');
-  for (const col of colunas) h.update(`${col.destino}=${JSON.stringify(valores[col.destino])}\u0001`);
+  for (const col of colunas) h.update(`${col}=${JSON.stringify(valores[col])}\u0001`);
   return h.digest('hex');
 }
 
 export function mapearLinha(def: DefTabela, linha: LinhaFonte): LinhaEspelho {
+  if (!linha.CHAVE_REF) throw new Error(`${def.tabela}: linha sem CHAVE_REF`);
   const valores: Record<string, Valor> = {};
   for (const col of def.colunas) valores[col.destino] = converter(linha[col.origem], col.tipo, col.origem);
-  if (!linha.CHAVE_REF) throw new Error(`${def.tabela}: linha sem CHAVE_REF`);
-  return { chave: String(linha.CHAVE_REF), valores, hash: hashValores(valores, def.colunas) };
+  for (const d of def.derivadas) valores[d.destino] = d.calcular(valores);
+  return { chave: String(linha.CHAVE_REF), valores, hash: hashValores(valores, colunasDestino(def)) };
 }

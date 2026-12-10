@@ -1,23 +1,27 @@
 // Testes do agente sem Oracle e sem Turso: SQLite temporario + FonteMock.
 //   npm test
-// Cobre: carga completa com paginacao, re-execucao sem escrita, alteracoes (incremental,
-// sobreposicao, snapshot, itens removidos), queda do Oracle no meio (checkpoint intacto e
-// retomada sem duplicar), travas (somente leitura, tabelas do WMS, destino remoto),
-// binds x SQL gerado e view de conciliacao contra tabelas do WMS.
+// Cobre: carga completa (paginacao, disponivel calculado, decimais, encoding, datas ISO),
+// incremental (margem do checkpoint, so grava o que mudou, data NULL fica pra completa),
+// completa diaria, queda do Oracle no meio (checkpoint intacto e retomada), erro numa etapa
+// nao bloqueia a outra, travas (somente leitura, tabelas do WMS, destino remoto), SQL gerado
+// x binds, agenda (onda, horario, intervalo), lock de instancia unica e view de conciliacao.
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createClient } from '@libsql/client';
-import { carregarConfig, validarDestino, type Config } from '../src/config';
+import { carregarConfig, dentroDoHorario, intervaloDoCicloSeg, validarDestino, type Config } from '../src/config';
 import { aplicarMigracoes } from '../src/destino/migracoes';
-import { Destino, exigirTabelaDoAgente } from '../src/destino/turso';
-import { ENTIDADES, modoDaEntidade } from '../src/entidades';
-import { FonteMock, carregarDadosMock, type DadosMock } from '../src/fonte/mock';
+import { Destino, exigirTabelaDoAgente, type Checkpoint } from '../src/destino/turso';
+import { ENTIDADES } from '../src/entidades';
+import { FonteMock, carregarDadosMock, type DadosMock, type OpcoesMock } from '../src/fonte/mock';
 import { CHAVE_INICIAL, DT_INICIAL } from '../src/fonte/tipos';
 import { logSilencioso } from '../src/log';
-import { DATA_NULA, montarConsultaItens, montarConsultaPagina, type ContextoConsulta } from '../src/oracle/consultas';
+import { montarConsultaPagina } from '../src/oracle/consultas';
 import { garantirSomenteLeitura } from '../src/oracle/somente-leitura';
-import { entidadeVencida, executarCiclo, subtrairMinutos, type ResumoCiclo } from '../src/sync';
+import { entidadeVencida, executarCiclo, modoDoCiclo, precisaCompleta, type OpcoesCiclo, type ResumoCiclo } from '../src/sync';
+import { dataComHoraParaIso, horaMinuto, isoLocal, oracleParaIso, subtrairMinutos } from '../src/util/datas';
+import { corrigirEncoding } from '../src/util/encoding';
+import { LockOcupado, adquirirLock } from '../src/util/lock';
 
 let ok = 0;
 let falhas = 0;
@@ -43,15 +47,13 @@ const RAIZ = path.join(__dirname, '..');
 const SCHEMA_WMS = path.join(RAIZ, '..', 'backend', 'src', 'db', 'schema.sql');
 const PASTA_TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'wms-sync-teste-'));
 
-const cfg: Config = carregarConfig({ SYNC_PAGINA: '2', MOCK_HOJE: '2026-12-08', SYNC_SOBREPOSICAO_MIN: '10' });
-const ctx: ContextoConsulta = {
-  filial: cfg.filial,
-  pedidosDias: cfg.pedidosDias,
-  pedidosAbertosDiasMax: cfg.pedidosAbertosDiasMax,
-  cargasDias: cfg.cargasDias,
-  cargasAbertasDiasMax: cfg.cargasAbertasDiasMax,
-  hoje: cfg.mock.hoje,
-};
+const cfg: Config = carregarConfig({ SYNC_PAGINA: '2', SYNC_MARGEM_CHECKPOINT_MINUTOS: '5' });
+const ctx = { filial: cfg.filial };
+
+// "agora" dos ciclos (hora local da maquina)
+const DIA1_16H = new Date(2026, 11, 10, 16, 0, 0);
+const mais = (d: Date, min: number) => new Date(d.getTime() + min * 60_000);
+const DIA2_06H = new Date(2026, 11, 11, 6, 5, 0);
 
 function dadosFrescos(): DadosMock {
   return carregarDadosMock(path.join(RAIZ, 'mock')); // copia nova a cada chamada (JSON.parse)
@@ -70,148 +72,188 @@ async function contar(destino: Destino, tabela: string, where = ''): Promise<num
   return Number(rs.rows[0].n);
 }
 
-// intervalo de 1 min (- tolerancia de 60 s) = toda entidade sempre vencida, sem precisar de --forcar
-const cfgSempreVencida: Config = carregarConfig({
-  SYNC_PAGINA: '2',
-  MOCK_HOJE: '2026-12-08',
-  SYNC_SOBREPOSICAO_MIN: '10',
-  ...Object.fromEntries(ENTIDADES.map((e) => [`SYNC_INTERVALO_${e.toUpperCase()}_MIN`, '1'])),
-});
-
-async function rodar(destino: Destino, dados: DadosMock, falharNaPagina: number | null = null, forcar = true, c: Config = cfg): Promise<ResumoCiclo> {
-  return executarCiclo(new FonteMock(dados, ctx, falharNaPagina), destino, c, logSilencioso, { forcar });
+async function valor(destino: Destino, sql: string): Promise<unknown> {
+  const rs = await destino.db.execute(sql);
+  return rs.rows[0] ? Object.values(rs.rows[0])[0] : undefined;
 }
 
-const res = (r: ResumoCiclo, e: string) => r.entidades.find((x) => x.entidade === e)!;
+async function rodar(destino: Destino, fonte: FonteMock, agora: Date, opcoes: OpcoesCiclo = {}, c: Config = cfg): Promise<ResumoCiclo> {
+  return executarCiclo(fonte, destino, c, logSilencioso, { agora, ...opcoes });
+}
+
+const mock = (dados: DadosMock, opcoes: OpcoesMock = {}) => new FonteMock(dados, ctx, opcoes);
+const res = (r: ResumoCiclo, e: string) => r.entidades.find((x) => x.entidade === e);
+const est = (d: DadosMock, codprod: number) => d.estoque.find((e) => e.CODPROD === codprod && e.CODFILIAL === '1')!;
 
 async function main(): Promise<void> {
   console.log(`(banco temporario em ${PASTA_TMP})\n`);
 
   // ---------------------------------------------------------------------------------------
-  console.log('1. Carga completa (pagina = 2 linhas, forca varias paginas)');
+  console.log('1. Carga completa inicial (pagina = 2 linhas, forca varias paginas)');
   const destino = await novoDestino('principal', true);
-  // WMS simulado: 2 posicoes do 1001 (200 + 100) e 1 do 1008 (312.455 KG)
+  // WMS simulado: produto 3 em 2 posicoes (200.1417 + 78 KG), 4156 em 1 posicao (250 UN)
   await destino.db.executeMultiple(`
-    INSERT INTO produtos (id, codigo, nome, codigo_barras) VALUES (1, '1001', 'ARROZ', '1'), (2, '1008', 'QUEIJO', '2');
-    INSERT INTO setores (id, nome, ordem) VALUES (1, 'Seco', 0);
+    INSERT INTO produtos (id, codigo, nome, codigo_barras) VALUES (1, '3', 'QUEIJO', '1'), (2, '4156', 'BATATA', '2');
+    INSERT INTO setores (id, nome, ordem) VALUES (1, 'Frio', 0);
     INSERT INTO prateleiras (id, setor_id, ordem, letra, lado) VALUES (1, 1, 0, 'A', 'E');
     INSERT INTO enderecos (id, prateleira_id, corredor, lado, andar, posicao, codigo) VALUES
       (1, 1, 'A', 'E', 1, 1, 'AE-1-1'), (2, 1, 'A', 'E', 1, 2, 'AE-1-2'), (3, 1, 'A', 'E', 1, 3, 'AE-1-3');
     INSERT INTO estoque_posicoes (produto_id, endereco_id, quantidade, validade) VALUES
-      (1, 1, 200, '2027-01-01'), (1, 2, 100, '2027-01-01'), (2, 3, 312.455, '2027-01-10');
+      (1, 1, 200.1417, '2027-01-01'), (1, 2, 78, '2027-01-01'), (2, 3, 250, '2027-01-10');
   `);
   const wmsAntes = await Promise.all(['produtos', 'estoque_posicoes', 'movimentacoes', 'estoque_erp_saldo'].map((t) => contar(destino, t)));
 
-  const r1 = await rodar(destino, dadosFrescos());
-  checar(r1.status === 'ok', `ciclo ok (status ${r1.status})`);
-  checar((await contar(destino, 'winthor_produtos')) === 12, 'winthor_produtos = 12');
-  checar((await contar(destino, 'winthor_embalagens')) === 21, 'winthor_embalagens = 21 (so filial 1)');
-  checar((await contar(destino, 'winthor_estoque')) === 12, 'winthor_estoque = 12 (so filial 1)');
-  checar((await contar(destino, 'winthor_lotes')) === 5, 'winthor_lotes = 5');
-  checar((await contar(destino, 'winthor_pedidos')) === 6, 'winthor_pedidos = 6 (fora: faturado antigo e aberto > 90 dias)');
-  checar((await contar(destino, 'winthor_pedidos', `WHERE numped IN ('500050','500010')`)) === 0, 'janela de pedidos exclui 500050 e 500010');
-  checar((await contar(destino, 'winthor_pedidos', `WHERE numped = '500090'`)) === 1, 'pedido bloqueado de 49 dias entra (aberto)');
-  checar((await contar(destino, 'winthor_pedidos_itens')) === 12, 'winthor_pedidos_itens = 12');
-  checar((await contar(destino, 'winthor_cargas')) === 3, 'winthor_cargas = 3');
-  checar(res(r1, 'produtos').paginas === 6, `produtos lidos em 6 paginas (${res(r1, 'produtos').paginas})`);
-  const qt = await destino.db.execute(`SELECT qtestger, codprod FROM winthor_estoque WHERE codprod = '1010'`);
-  checar(Number(qt.rows[0].qtestger) === 2450.789, 'quantidade fracionada (KG) preservada');
-  const ck1 = (await destino.lerCheckpoints()).get('produtos')!;
-  checar(ck1.dt_ref === '2026-12-08 07:45:00' && ck1.chave_ref === '000000001012', `checkpoint produtos no ultimo registro (${ck1.dt_ref} / ${ck1.chave_ref})`);
+  const r1 = await rodar(destino, mock(dadosFrescos()), DIA1_16H);
+  checar(r1.status === 'ok', `ciclo ok (${r1.status})`);
+  checar(res(r1, 'estoque')?.modo === 'completa' && res(r1, 'produtos')?.modo === 'completa', 'sem checkpoint: as duas etapas em carga completa');
+  checar(r1.entidades.map((e) => e.entidade).join(',') === 'estoque,produtos', 'ordem do ciclo: estoque, produtos');
+  checar((await contar(destino, 'winthor_estoque')) === 10, 'winthor_estoque = 10 (so filial 1, inclusive DTHORAULTALTDISP NULL)');
+  checar((await contar(destino, 'winthor_produtos')) === 10, 'winthor_produtos = 10');
+  checar(res(r1, 'estoque')!.paginas === 5, `estoque lido em 5 paginas (${res(r1, 'estoque')!.paginas})`);
+  checar(Number(await valor(destino, `SELECT qt_disponivel_calc FROM winthor_estoque WHERE codprod = '3'`)) === 255.0427, 'produto 3: disponivel 278,1417 - 23,099 = 255,0427');
+  checar(Number(await valor(destino, `SELECT qt_est FROM winthor_estoque WHERE codprod = '3'`)) === 280, 'produto 3: QTEST (280) separado do QTESTGER');
+  checar(Number(await valor(destino, `SELECT qt_disponivel_calc FROM winthor_estoque WHERE codprod = '1714'`)) === 42, '1714: 60 - 12 reservado - 6 pendente = 42');
+  checar(Number(await valor(destino, `SELECT qt_disponivel_calc FROM winthor_estoque WHERE codprod = '5'`)) === 30, '5: desconta bloqueada (40 - 8 - 2 = 30)');
+  checar(Number(await valor(destino, `SELECT qt_pendente FROM winthor_estoque WHERE codprod = '8'`)) === 0, 'quantidade NULL no PCEST vira 0');
+  checar(Number(await valor(destino, `SELECT qt_est_ger FROM winthor_estoque WHERE codprod = '330'`)) === 118.37, 'decimal preservado (118,37)');
+  checar((await valor(destino, `SELECT dthora_ult_alt_disp FROM winthor_estoque WHERE codprod = '3'`)) === '2026-12-10T15:08:45-03:00', 'data gravada em ISO 8601 com -03:00');
+  checar((await valor(destino, `SELECT descricao FROM winthor_produtos WHERE codprod = '5'`)) === 'REQUEIJÃO CREMOSO 1,5KG', 'descricao com encoding duplo corrigida');
+  checar(Number(await valor(destino, `SELECT peso_variavel FROM winthor_produtos WHERE codprod = '3'`)) === 1, '3: peso variavel (S)');
+  checar(Number(await valor(destino, `SELECT peso_variavel FROM winthor_produtos WHERE codprod = '1714'`)) === 0, '1714: KG mas peso fixo (N)');
+  checar((await valor(destino, `SELECT tipo_estoque FROM winthor_produtos WHERE codprod = '2110'`)) === 'FR', '2110: tipo_estoque FR');
+  checar(Number(await valor(destino, `SELECT ativo FROM winthor_produtos WHERE codprod = '9001'`)) === 0, '9001 com DTEXCLUSAO: ativo = 0');
+  checar((await valor(destino, `SELECT codauxiliar FROM winthor_produtos WHERE codprod = '3'`)) === '7890000000031', 'EAN como texto, sem perda');
+  const ck1 = (await destino.lerCheckpoints()).get('estoque')!;
+  checar(ck1.ultimo_valor === '2026-12-10 15:08:45' && ck1.ultima_chave === '0001|000000000003', `checkpoint estoque = maior DTHORAULTALTDISP (${ck1.ultimo_valor} / ${ck1.ultima_chave})`);
+  checar(ck1.ultima_completa === isoLocal(DIA1_16H) && ck1.status === 'ok', 'ultima_completa e status ok gravados');
+  const ckp1 = (await destino.lerCheckpoints()).get('produtos')!;
+  checar(ckp1.ultimo_valor === '2026-12-10 08:00:00' && ckp1.ultima_chave === '000000004156', `checkpoint produtos (${ckp1.ultimo_valor} / ${ckp1.ultima_chave})`);
+  checar((await contar(destino, 'sync_execucoes', `WHERE modo = 'completa'`)) === 2, '2 execucoes completas registradas');
 
   // ---------------------------------------------------------------------------------------
-  console.log('\n2. Re-execucao sem mudanca nao grava nada');
-  const r2 = await rodar(destino, dadosFrescos());
-  const gravadas2 = r2.entidades.reduce((s, e) => s + e.gravadas + e.itens_gravados + e.itens_excluidos, 0);
-  checar(r2.status === 'ok' && gravadas2 === 0, `0 linhas gravadas (${gravadas2})`);
+  console.log('\n2. Ciclo seguinte sem mudanca (mesmo dia)');
+  const r2 = await rodar(destino, mock(dadosFrescos()), mais(DIA1_16H, 1));
+  checar(r2.status === 'ok' && r2.entidades.length === 1, 'so estoque roda (produtos e de hora em hora)');
+  checar(res(r2, 'estoque')!.modo === 'incremental', 'estoque em modo incremental');
+  checar(res(r2, 'estoque')!.lidas === 2 && res(r2, 'estoque')!.gravadas === 0, `rele so a margem de 5 min (2 linhas), grava 0 (${res(r2, 'estoque')!.lidas}/${res(r2, 'estoque')!.gravadas})`);
+  checar((await contar(destino, 'sync_execucoes')) === 2, 'ciclo sem mudanca nao vira linha em sync_execucoes');
 
   // ---------------------------------------------------------------------------------------
-  console.log('\n3. Alteracoes no WinThor');
+  console.log('\n3. Alteracoes no WinThor (incremental)');
   const d3 = dadosFrescos();
-  const p1003 = d3.produtos.find((p) => p.CODPROD === 1003)!;
-  p1003.DESCRICAO = 'OLEO DE SOJA 900ML PET';
-  p1003.DTULTALTER = '2026-12-08 09:00:00';
-  // linha "atrasada": data 5 min ANTES do checkpoint (transacao longa) -> pega pela sobreposicao
-  const p1004 = d3.produtos.find((p) => p.CODPROD === 1004)!;
-  p1004.DESCRICAO = 'ACUCAR CRISTAL 5KG NOVO';
-  p1004.DTULTALTER = '2026-12-08 07:40:00';
-  d3.estoque.find((e) => e.CODPROD === 1001 && e.CODFILIAL === '1')!.QTESTGER = 470;
-  const ped = d3.pedidos.find((p) => p.NUMPED === 500101)!;
-  ped.POSICAO = 'M';
-  ped.NUMITENS = 2;
-  d3.pedidos_itens = d3.pedidos_itens.filter((i) => !(i.NUMPED === 500101 && i.NUMSEQ === 3));
-  d3.pedidos_itens.find((i) => i.NUMPED === 500101 && i.NUMSEQ === 1)!.QT = 18;
-  const r3 = await rodar(destino, d3, null, false, cfgSempreVencida); // sem --forcar: itens so dos pedidos alterados
+  Object.assign(est(d3, 4156), { QTESTGER: 294, QTRESERV: 152, DTHORAULTALTDISP: '2026-12-10 15:20:00' });
+  // commit atrasado: data 3m45s ANTES do checkpoint, dentro da margem de 5 min
+  Object.assign(est(d3, 2110), { QTRESERV: 90, DTHORAULTALTDISP: '2026-12-10 15:05:00' });
+  // data 18 min antes do checkpoint: fora da margem, so a completa diaria pega
+  Object.assign(est(d3, 330), { QTESTGER: 117.5, DTHORAULTALTDISP: '2026-12-10 14:50:00' });
+  // data NULL: so a completa pega
+  Object.assign(est(d3, 1715), { QTESTGER: 30 });
+  Object.assign(d3.produtos.find((p) => p.CODPROD === 1715)!, { DESCRICAO: 'BACON FATIADO 1 KG', DTULTALTER: '2026-12-10 16:01:00' });
+  const r3 = await rodar(destino, mock(d3), mais(DIA1_16H, 2), { forcar: true });
   checar(r3.status === 'ok', 'ciclo ok');
-  checar(res(r3, 'produtos').gravadas === 2, `produtos: 2 gravados (alterado + atrasado na sobreposicao) (${res(r3, 'produtos').gravadas})`);
-  const desc = await destino.db.execute(`SELECT descricao FROM winthor_produtos WHERE codprod = '1004'`);
-  checar(desc.rows[0].descricao === 'ACUCAR CRISTAL 5KG NOVO', 'linha atrasada 5 min capturada pela sobreposicao de 10 min');
-  checar(res(r3, 'estoque').gravadas === 1, 'estoque: 1 gravado');
-  checar(res(r3, 'pedidos').gravadas === 1, 'pedidos: 1 gravado');
-  checar(res(r3, 'pedidos').itens_gravados === 1 && res(r3, 'pedidos').itens_excluidos === 1, 'itens: 1 alterado, 1 removido do pedido');
-  checar((await contar(destino, 'winthor_pedidos_itens', `WHERE numped = '500101'`)) === 2, 'pedido 500101 ficou com 2 itens');
-  checar(res(r3, 'embalagens').gravadas === 0 && res(r3, 'cargas').gravadas === 0, 'entidades sem mudanca: 0 gravados');
+  checar(res(r3, 'estoque')!.lidas === 3 && res(r3, 'estoque')!.gravadas === 2, `estoque: 3 lidas, 2 gravadas (alterada + atrasada na margem) (${res(r3, 'estoque')!.lidas}/${res(r3, 'estoque')!.gravadas})`);
+  checar(Number(await valor(destino, `SELECT qt_disponivel_calc FROM winthor_estoque WHERE codprod = '2110'`)) === 390, 'linha atrasada capturada pela margem (2110: 480 - 90)');
+  checar(Number(await valor(destino, `SELECT qt_est_ger FROM winthor_estoque WHERE codprod = '330'`)) === 118.37, 'alteracao fora da margem ainda nao entrou (330)');
+  checar(Number(await valor(destino, `SELECT qt_est_ger FROM winthor_estoque WHERE codprod = '1715'`)) === 36, 'alteracao com data NULL ainda nao entrou (1715)');
+  const ck3 = (await destino.lerCheckpoints()).get('estoque')!;
+  checar(ck3.ultimo_valor === '2026-12-10 15:20:00' && ck3.ultima_chave === '0001|000000004156', `checkpoint avancou (${ck3.ultimo_valor})`);
+  checar(res(r3, 'produtos')!.modo === 'incremental' && res(r3, 'produtos')!.gravadas === 1, 'produtos (--forcar): incremental, 1 gravado');
+  checar((await valor(destino, `SELECT descricao FROM winthor_produtos WHERE codprod = '1715'`)) === 'BACON FATIADO 1 KG', 'descricao alterada gravada');
 
   // ---------------------------------------------------------------------------------------
-  console.log('\n4. Conciliacao (view) e tabelas do WMS intactas');
-  const conc = await destino.db.execute(`SELECT codprod, qt_disponivel, qt_enderecada, posicoes, diferenca FROM vw_conciliacao_estoque WHERE codprod IN ('1001','1008','1005') ORDER BY codprod`);
+  console.log('\n4. Dia seguinte: carga completa de reconciliacao');
+  await destino.db.execute(
+    `INSERT INTO sync_execucoes (fonte, modo, origem, iniciado_em, status) VALUES ('estoque', 'incremental', 'mock', '2026-10-01T10:00:00-03:00', 'ok')`,
+  );
+  const r4 = await rodar(destino, mock(d3), DIA2_06H);
+  checar(res(r4, 'estoque')!.modo === 'completa' && res(r4, 'produtos')!.modo === 'completa', 'primeiro ciclo do dia: completa nas duas etapas');
+  checar(res(r4, 'estoque')!.gravadas === 2, `completa pegou o que o incremental perdeu (330 e 1715) (${res(r4, 'estoque')!.gravadas})`);
+  checar(Number(await valor(destino, `SELECT qt_est_ger FROM winthor_estoque WHERE codprod = '1715'`)) === 30, '1715 (data NULL) atualizado');
+  checar(res(r4, 'produtos')!.gravadas === 0, 'produtos sem mudanca: 0 gravados');
+  checar((await destino.lerCheckpoints()).get('estoque')!.ultimo_valor === '2026-12-10 15:20:00', 'completa nao regride o checkpoint');
+  checar((await contar(destino, 'sync_execucoes', `WHERE iniciado_em < '2026-11-01'`)) === 0, 'execucoes com mais de 30 dias apagadas');
+  const r4b = await rodar(destino, mock(d3), mais(DIA2_06H, 1));
+  checar(res(r4b, 'estoque')!.modo === 'incremental', 'depois da completa do dia volta ao incremental');
+
+  // ---------------------------------------------------------------------------------------
+  console.log('\n5. Conciliacao (view) e tabelas do WMS intactas');
+  const conc = await destino.db.execute(`SELECT codprod, qt_enderecada, posicoes, diferenca FROM vw_conciliacao_estoque WHERE codprod IN ('3','4156','8') ORDER BY codprod`);
   const porCod = new Map(conc.rows.map((r) => [String(r.codprod), r]));
-  checar(Number(porCod.get('1001')!.qt_enderecada) === 300 && Number(porCod.get('1001')!.diferenca) === 170, '1001: gerencial 470, enderecado 300, diferenca 170');
-  checar(Number(porCod.get('1001')!.qt_disponivel) === 410, '1001: disponivel = 470 - 60 reservado = 410');
-  checar(Number(porCod.get('1001')!.posicoes) === 2, '1001: 2 posicoes');
-  checar(Number(porCod.get('1008')!.diferenca) === 0, '1008 (KG): diferenca 0');
-  checar(Number(porCod.get('1005')!.qt_enderecada) === 0 && Number(porCod.get('1005')!.diferenca) === 750, '1005 sem posicao: diferenca = gerencial');
+  checar(Number(porCod.get('3')!.qt_enderecada) === 278.1417 && Number(porCod.get('3')!.diferenca) === 0, '3 (KG): enderecado 278,1417, diferenca 0');
+  checar(Number(porCod.get('3')!.posicoes) === 2, '3: 2 posicoes');
+  checar(Number(porCod.get('4156')!.diferenca) === 44, '4156: gerencial 294, enderecado 250, diferenca 44');
+  checar(Number(porCod.get('8')!.diferenca) === 25, '8 sem posicao: diferenca = gerencial');
   const wmsDepois = await Promise.all(['produtos', 'estoque_posicoes', 'movimentacoes', 'estoque_erp_saldo'].map((t) => contar(destino, t)));
   checar(JSON.stringify(wmsAntes) === JSON.stringify(wmsDepois), `tabelas do WMS nao mudaram (${wmsDepois.join('/')})`);
-  checar((await contar(destino, 'sync_execucoes')) === 3, '3 execucoes registradas');
   destino.fechar();
 
   // ---------------------------------------------------------------------------------------
-  console.log('\n5. Oracle cai no meio da carga inicial (ainda nas linhas sem data)');
-  const dq = await novoDestino('queda1', false);
-  const rq = await rodar(dq, dadosFrescos(), 2); // pagina 1 ok, pagina 2 de produtos cai
+  console.log('\n6. Oracle cai no meio da carga completa');
+  const dq = await novoDestino('queda', false);
+  const fq = mock(dadosFrescos(), { falharNaPagina: 2 });
+  const rq = await rodar(dq, fq, DIA1_16H);
   checar(rq.status === 'falha', `ciclo marcado como falha (${rq.status})`);
-  checar(res(rq, 'produtos').status === 'erro' && res(rq, 'estoque').status === 'pulada', 'produtos erro, demais puladas (erro de conexao aborta o ciclo)');
-  checar((await contar(dq, 'winthor_produtos')) === 2, 'so a pagina 1 (2 linhas) gravada');
-  const ckq = (await dq.lerCheckpoints()).get('produtos')!;
-  checar(ckq.dt_ref === DATA_NULA && ckq.chave_ref === '000000001004', `checkpoint na ultima linha gravada (${ckq.dt_ref} / ${ckq.chave_ref})`);
-  checar(!ckq.ultima_execucao_ok && /ORA-03113/.test(ckq.ultimo_erro ?? ''), 'ultima_execucao_ok vazio e erro registrado');
-  const rq2 = await rodar(dq, dadosFrescos());
-  checar(rq2.status === 'ok', 'retomada ok');
-  checar((await contar(dq, 'winthor_produtos')) === 12, 'retomada completou 12 produtos, sem duplicar');
-  checar(res(rq2, 'produtos').lidas === 10, `retomada leu so o que faltava (10 linhas, leu ${res(rq2, 'produtos').lidas})`);
+  checar(res(rq, 'estoque')!.status === 'erro' && res(rq, 'produtos')!.status === 'pulada', 'estoque erro, produtos pulada (erro de conexao aborta o ciclo)');
+  checar((await contar(dq, 'winthor_estoque')) === 2, 'so a pagina 1 (2 linhas) gravada');
+  const ckq = (await dq.lerCheckpoints()).get('estoque')!;
+  checar(ckq.ultimo_valor === '2025-06-30 11:00:00' && ckq.ultima_chave === '0001|000000009001', `checkpoint na ultima linha gravada (${ckq.ultimo_valor} / ${ckq.ultima_chave})`);
+  checar(!ckq.ultima_completa && ckq.status === 'erro' && /ORA-03113/.test(ckq.ultimo_erro ?? ''), 'completa NAO marcada, status erro, erro registrado');
+  checar((await contar(dq, 'sync_execucoes', `WHERE status = 'erro'`)) === 1, 'erro registrado em sync_execucoes');
+  const rq2 = await rodar(dq, fq, mais(DIA1_16H, 1));
+  checar(fq.aberturas === 2, 'conexao descartada no erro e reaberta no ciclo seguinte');
+  checar(rq2.status === 'ok' && res(rq2, 'estoque')!.modo === 'completa', 'retomada refaz a completa');
+  checar((await contar(dq, 'winthor_estoque')) === 10 && res(rq2, 'estoque')!.gravadas === 8, 'completa terminou: 10 linhas, gravou so as 8 que faltavam');
+
+  console.log('\n7. Oracle cai no meio do incremental');
+  const dI = dadosFrescos();
+  Object.assign(est(dI, 5), { QTESTGER: 41, DTHORAULTALTDISP: '2026-12-10 15:21:00' });
+  Object.assign(est(dI, 8), { QTESTGER: 26, DTHORAULTALTDISP: '2026-12-10 15:22:00' });
+  Object.assign(est(dI, 330), { QTESTGER: 119, DTHORAULTALTDISP: '2026-12-10 15:23:00' });
+  // margem: 15:08:45 - 5 = 15:03:45 -> 4156, 3 e os 3 novos = 5 linhas, paginas de 2. Pagina 2 cai.
+  const rqi = await rodar(dq, mock(dI, { falharNaPagina: 2 }), mais(DIA1_16H, 2), { etapas: ['estoque'] });
+  checar(res(rqi, 'estoque')!.status === 'erro', 'incremental com erro');
+  const ckqi = (await dq.lerCheckpoints()).get('estoque')!;
+  checar(ckqi.ultimo_valor === '2026-12-10 15:08:45', `checkpoint nao passou do ja gravado (${ckqi.ultimo_valor})`);
+  const rqi2 = await rodar(dq, mock(dI), mais(DIA1_16H, 3), { etapas: ['estoque'] });
+  checar(rqi2.status === 'ok' && res(rqi2, 'estoque')!.gravadas === 3, `retomada gravou as 3 alteracoes (${res(rqi2, 'estoque')!.gravadas})`);
+  checar((await dq.lerCheckpoints()).get('estoque')!.ultimo_valor === '2026-12-10 15:23:00', 'checkpoint no ultimo registro');
   dq.fechar();
 
-  console.log('\n6. Oracle cai depois das linhas com data (retomada usa checkpoint - sobreposicao)');
-  const dq2 = await novoDestino('queda2', false);
-  await rodar(dq2, dadosFrescos(), 3);
-  const ckq2 = (await dq2.lerCheckpoints()).get('produtos')!;
-  checar((await contar(dq2, 'winthor_produtos')) === 4 && ckq2.dt_ref === '2026-12-01 09:15:00', `4 gravados, checkpoint ${ckq2.dt_ref}`);
-  const rq3 = await rodar(dq2, dadosFrescos());
-  checar(rq3.status === 'ok' && (await contar(dq2, 'winthor_produtos')) === 12, 'retomada completou 12 produtos');
-  checar(res(rq3, 'produtos').gravadas === 8, `retomada gravou so os 8 que faltavam (${res(rq3, 'produtos').gravadas})`);
-  dq2.fechar();
+  console.log('\n8. Erro de consulta numa etapa nao impede a outra');
+  const de = await novoDestino('erro-etapa', false);
+  const fe = mock(dadosFrescos(), { erroNaEtapa: { estoque: 'ORA-00904: "S"."QTXYZ": invalid identifier' } });
+  const re = await rodar(de, fe, DIA1_16H);
+  checar(re.status === 'parcial', `ciclo parcial (${re.status})`);
+  checar(res(re, 'estoque')!.status === 'erro' && res(re, 'produtos')!.status === 'ok', 'estoque erro, produtos ok');
+  checar((await contar(de, 'winthor_produtos')) === 10 && (await contar(de, 'winthor_estoque')) === 0, 'produtos gravados, estoque vazio');
+  checar(fe.aberturas === 1, 'erro de consulta nao derruba a conexao');
+  de.fechar();
 
   // ---------------------------------------------------------------------------------------
-  console.log('\n7. Travas de seguranca');
+  console.log('\n9. Travas de seguranca');
   lanca(() => garantirSomenteLeitura('UPDATE PCEST SET QTESTGER = 0'), 'bloqueia UPDATE');
   lanca(() => garantirSomenteLeitura('DELETE FROM PCPEDC'), 'bloqueia DELETE');
+  lanca(() => garantirSomenteLeitura('INSERT INTO PCEST VALUES (1)'), 'bloqueia INSERT');
   lanca(() => garantirSomenteLeitura('SELECT * FROM PCEST FOR UPDATE'), 'bloqueia SELECT ... FOR UPDATE');
   lanca(() => garantirSomenteLeitura('SELECT 1 FROM DUAL; DELETE FROM PCEST'), 'bloqueia dois comandos');
-  lanca(() => garantirSomenteLeitura('BEGIN NULL; END'), 'bloqueia PL/SQL');
+  lanca(() => garantirSomenteLeitura('BEGIN PKG_ESTOQUE.X; END'), 'bloqueia PL/SQL');
+  lanca(() => garantirSomenteLeitura('ALTER SESSION SET CURRENT_SCHEMA = WINTHOR'), 'bloqueia CURRENT_SCHEMA (usa sinonimos)');
   lanca(() => garantirSomenteLeitura('ALTER SESSION SET NLS_DATE_FORMAT = X'), 'bloqueia ALTER SESSION fora da lista');
-  lanca(() => garantirSomenteLeitura('WITH x AS (SELECT 1 FROM DUAL) SELECT * FROM x WHERE 1 = (SELECT 1 FROM DUAL) UNION SELECT 1 FROM DUAL MERGE'), 'bloqueia MERGE escondido');
+  lanca(() => garantirSomenteLeitura('WITH x AS (SELECT 1 FROM DUAL) SELECT * FROM x UNION SELECT 1 FROM DUAL MERGE'), 'bloqueia MERGE escondido');
   garantirSomenteLeitura("SELECT 'DELETE' AS X FROM DUAL"); // literal nao conta
   checar(true, 'aceita palavra proibida dentro de literal');
   lanca(() => exigirTabelaDoAgente('estoque_posicoes'), 'agente nao grava em estoque_posicoes');
   lanca(() => exigirTabelaDoAgente('produtos'), 'agente nao grava em produtos');
-  lanca(() => validarDestino(carregarConfig({ SYNC_DESTINO_URL: 'libsql://exemplo.turso.io' })), 'destino remoto bloqueado sem SYNC_PERMITIR_REMOTO');
-  validarDestino(carregarConfig({ SYNC_DESTINO_URL: 'libsql://exemplo.turso.io', SYNC_PERMITIR_REMOTO: '1' }));
+  lanca(() => validarDestino(carregarConfig({ TURSO_DATABASE_URL: 'libsql://exemplo.turso.io' })), 'destino remoto bloqueado sem SYNC_PERMITIR_REMOTO');
+  validarDestino(carregarConfig({ TURSO_DATABASE_URL: 'libsql://exemplo.turso.io', SYNC_PERMITIR_REMOTO: '1' }));
   checar(true, 'destino remoto liberado com SYNC_PERMITIR_REMOTO=1');
-  lanca(() => carregarConfig({ SYNC_FONTE: 'oracle' }), 'fonte oracle sem credenciais nao sobe');
+  lanca(() => carregarConfig({ SYNC_MODE: 'oracle' }), 'SYNC_MODE=oracle sem credenciais nao sobe');
+  lanca(() => carregarConfig({ SYNC_MODE: 'oracle', WINTHOR_DB_USER: 'u', WINTHOR_DB_PASSWORD: 'p', WINTHOR_DB_CONNECT_STRING: 'host-sem-porta' }), 'connect string fora do formato host:porta/service');
+  const cfgOra = carregarConfig({ SYNC_MODE: 'oracle', WINTHOR_DB_USER: 'u', WINTHOR_DB_PASSWORD: 'p', WINTHOR_DB_CONNECT_STRING: 'db.exemplo:1521/SVC' });
+  checar(cfgOra.oracle!.callTimeoutMs === 30_000, 'ORACLE_CALL_TIMEOUT_MS padrao 30000');
 
   // ---------------------------------------------------------------------------------------
-  console.log('\n8. SQL gerado: somente leitura e binds batendo com os marcadores');
+  console.log('\n10. SQL gerado: somente leitura e binds batendo com os marcadores');
   const conferirBinds = (sql: string, binds: Record<string, unknown>, desc: string) => {
     const usados = new Set([...sql.replace(/'(?:[^']|'')*'/g, "''").matchAll(/:([a-z_0-9]+)/gi)].map((m) => m[1]));
     const passados = new Set(Object.keys(binds));
@@ -220,37 +262,71 @@ async function main(): Promise<void> {
     garantirSomenteLeitura(sql);
   };
   for (const e of ENTIDADES) {
-    const modos = e === 'produtos' ? (['incremental', 'snapshot'] as const) : [modoDaEntidade(e, 'incremental')];
-    for (const modo of modos) {
-      if (modo === 'incremental') {
-        const a = montarConsultaPagina(e, modo, { dt: DT_INICIAL, chave: CHAVE_INICIAL }, 500, true, ctx);
-        conferirBinds(a.sql, a.binds, `${e}/${modo}/carga inicial`);
-        const b = montarConsultaPagina(e, modo, { dt: '2026-12-01 00:00:00', chave: CHAVE_INICIAL }, 500, false, ctx);
-        conferirBinds(b.sql, b.binds, `${e}/${modo}/incremental`);
-      } else {
-        const a = montarConsultaPagina(e, modo, { dt: '', chave: CHAVE_INICIAL }, 500, false, ctx);
-        conferirBinds(a.sql, a.binds, `${e}/${modo}`);
-      }
-    }
+    const a = montarConsultaPagina(e, 'completa', { dt: DT_INICIAL, chave: CHAVE_INICIAL }, 500, null, ctx);
+    conferirBinds(a.sql, a.binds, `${e}/completa`);
+    const b = montarConsultaPagina(e, 'incremental', { dt: DT_INICIAL, chave: CHAVE_INICIAL }, 500, '2026-12-10 15:03:45', ctx);
+    conferirBinds(b.sql, b.binds, `${e}/incremental`);
+    checar(!/U_CBZNIA|CURRENT_SCHEMA|\bOFFSET\b/i.test(a.sql + b.sql), `${e}: sem nome de esquema e sem OFFSET`);
   }
-  const it = montarConsultaItens(['500101', '500102']);
-  conferirBinds(it.sql, it.binds, 'pedidos_itens');
-  lanca(() => montarConsultaPagina('estoque', 'incremental', { dt: DT_INICIAL, chave: CHAVE_INICIAL }, 10, true, ctx), 'estoque nao aceita incremental (sem coluna de data)');
+  const sqlEst = montarConsultaPagina('estoque', 'incremental', { dt: DT_INICIAL, chave: CHAVE_INICIAL }, 500, '2026-12-10 15:03:45', ctx);
+  checar(sqlEst.binds.filial === '1' && /S\.DTHORAULTALTDISP >= TO_DATE\(:dt_min/.test(sqlEst.sql), 'estoque: filial como texto e filtro pela coluna crua DTHORAULTALTDISP');
+  const sqlProd = montarConsultaPagina('produtos', 'incremental', { dt: DT_INICIAL, chave: CHAVE_INICIAL }, 500, '2026-12-10 15:03:45', ctx).sql;
+  checar(/P\.DTULTALTER >= .* OR P\.DTCADASTRO >= /.test(sqlProd) && /GREATEST\(/.test(sqlProd), 'produtos: DTULTALTER OR DTCADASTRO, DT_REF = GREATEST');
+  lanca(() => montarConsultaPagina('estoque', 'incremental', { dt: DT_INICIAL, chave: CHAVE_INICIAL }, 10, null, ctx), 'incremental sem data minima nao monta');
 
   // ---------------------------------------------------------------------------------------
-  console.log('\n9. Agenda por entidade');
-  const agora = new Date(2026, 11, 8, 10, 0, 0);
-  const ck = (min: number) => ({ entidade: 'estoque', dt_ref: null, chave_ref: null, ultima_tentativa: null, ultimo_erro: null, ultima_execucao_ok: `2026-12-08 09:${String(60 - min).padStart(2, '0')}:00` });
-  checar(!entidadeVencida(cfg, 'estoque', ck(5), agora), 'estoque (10 min) rodou ha 5 min: nao roda');
-  checar(entidadeVencida(cfg, 'estoque', ck(10), agora), 'estoque rodou ha 10 min: roda');
-  checar(!entidadeVencida(cfg, 'produtos', ck(10), agora), 'produtos (60 min) rodou ha 10 min: nao roda');
-  checar(entidadeVencida(cfg, 'produtos', undefined, agora), 'nunca rodou: roda');
-  checar(subtrairMinutos('2026-12-01 00:05:00', 10) === '2026-11-30 23:55:00', 'sobreposicao atravessa virada de dia');
-  const dAgenda = await novoDestino('agenda', false);
-  await rodar(dAgenda, dadosFrescos());
-  const rAgenda = await rodar(dAgenda, dadosFrescos(), null, false);
-  checar(rAgenda.status === 'nada_a_fazer', 'ciclo logo em seguida (sem --forcar): nada a fazer, nem abre o Oracle');
-  dAgenda.fechar();
+  console.log('\n11. Agenda: ciclo, janela de onda, horario, intervalo e completa diaria');
+  const em = (h: number, m: number) => new Date(2026, 11, 10, h, m, 0);
+  checar(intervaloDoCicloSeg(cfg, em(10, 0)) === 60, '10:00: ciclo de 60 s');
+  checar(intervaloDoCicloSeg(cfg, em(17, 30)) === 30 && intervaloDoCicloSeg(cfg, em(20, 29)) === 30, '17:30-20:29: ciclo de 30 s (janela de onda)');
+  checar(intervaloDoCicloSeg(cfg, em(20, 30)) === 60, '20:30: volta a 60 s');
+  checar(!dentroDoHorario(cfg, em(5, 59)) && dentroDoHorario(cfg, em(6, 0)), 'SYNC_HORARIO comeca 06:00');
+  checar(dentroDoHorario(cfg, em(20, 59)) && !dentroDoHorario(cfg, em(21, 0)), 'SYNC_HORARIO termina 21:00 (cobre a onda ate 20:30)');
+  const ck = (ultimaOk: Date, ultimaCompleta: Date | null): Checkpoint => ({
+    fonte: 'produtos', ultimo_valor: '2026-12-10 08:00:00', ultima_chave: '1', ultima_completa: ultimaCompleta ? isoLocal(ultimaCompleta) : null,
+    ultima_execucao_ok: isoLocal(ultimaOk), ultima_tentativa: null, status: 'ok', ultimo_erro: null,
+  });
+  checar(!entidadeVencida(cfg, 'produtos', ck(em(9, 50), em(6, 0)), em(10, 0)), 'produtos (60 min) rodou ha 10 min: nao roda');
+  checar(entidadeVencida(cfg, 'produtos', ck(em(9, 0), em(6, 0)), mais(em(9, 59), 0.9)), 'produtos rodou ha 59m54s: roda (tolerancia)');
+  checar(entidadeVencida(cfg, 'estoque', ck(em(9, 59), em(6, 0)), em(10, 0)), 'estoque roda todo ciclo');
+  checar(precisaCompleta(undefined, em(10, 0)), 'sem checkpoint: completa');
+  checar(precisaCompleta(ck(em(9, 0), new Date(2026, 11, 9, 20, 0)), em(10, 0)), 'completa de ontem: completa hoje');
+  checar(!precisaCompleta(ck(em(9, 0), em(6, 0)), em(10, 0)), 'completa de hoje: incremental');
+  checar(precisaCompleta(ck(em(9, 0), em(6, 0)), em(10, 0), true), '--completa forca');
+  const cfgProdCompleta = carregarConfig({ PRODUTOS_MODO: 'completa' });
+  checar(modoDoCiclo(cfgProdCompleta, 'produtos', ck(em(6, 0), em(6, 0)), em(12, 0)) === null, 'PRODUTOS_MODO=completa: so a completa diaria');
+  checar(subtrairMinutos('2026-12-11 00:03:00', 5) === '2026-12-10 23:58:00', 'margem atravessa a virada do dia');
+
+  // ---------------------------------------------------------------------------------------
+  console.log('\n12. Encoding (regra 7.7) e datas');
+  checar(corrigirEncoding('VIAMÃƒO') === 'VIAMÃO', 'VIAMÃƒO -> VIAMÃO');
+  checar(corrigirEncoding('EMERGÃŠNCIA') === 'EMERGÊNCIA', 'EMERGÃŠNCIA -> EMERGÊNCIA');
+  checar(corrigirEncoding('AÃ‡ÃšCAR') === 'AÇÚCAR', 'AÃ‡ÃšCAR -> AÇÚCAR');
+  checar(corrigirEncoding('VIAMÃO/ALVORADA') === 'VIAMÃO/ALVORADA', 'texto correto passa intacto (VIAMÃO)');
+  checar(corrigirEncoding('AÇÚCAR CRISTAL') === 'AÇÚCAR CRISTAL', 'texto correto passa intacto (AÇÚCAR)');
+  checar(corrigirEncoding('CANOAS') === 'CANOAS', 'texto sem acento passa intacto');
+  checar(oracleParaIso('2026-12-10 15:08:45') === '2026-12-10T15:08:45-03:00', 'data Oracle -> ISO -03:00');
+  checar(oracleParaIso('2026-12-10') === '2026-12-10T00:00:00-03:00', 'data sem hora -> meia-noite');
+  checar(horaMinuto(17, 55) === '17:55' && horaMinuto(9, 5) === '09:05', 'HORAMON/MINUTOMON -> HH:MM');
+  checar(horaMinuto(null, 5) === null && horaMinuto(24, 0) === null, 'hora ausente ou invalida -> null');
+  checar(dataComHoraParaIso('2026-12-09 00:00:00', 18, 59) === '2026-12-09T18:59:00-03:00', 'DATAMON + HORAMON/MINUTOMON -> ISO');
+
+  // ---------------------------------------------------------------------------------------
+  console.log('\n13. Lock de instancia unica');
+  const arqLock = path.join(PASTA_TMP, 'agente.lock');
+  fs.writeFileSync(arqLock, String(process.ppid)); // processo pai: vivo
+  let ocupado = false;
+  try {
+    adquirirLock(arqLock);
+  } catch (e) {
+    ocupado = e instanceof LockOcupado;
+  }
+  checar(ocupado, 'segunda instancia e recusada enquanto a primeira vive');
+  fs.writeFileSync(arqLock, '999999'); // processo que nao existe
+  const lock = adquirirLock(arqLock);
+  checar(fs.readFileSync(arqLock, 'utf-8') === String(process.pid), 'lock orfao (processo morto) e tomado');
+  lock.liberar();
+  checar(!fs.existsSync(arqLock), 'liberar remove o arquivo');
 
   console.log(`\n${ok} ok, ${falhas} falha(s)`);
   if (falhas > 0) process.exitCode = 1;

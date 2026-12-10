@@ -1,11 +1,14 @@
 // Configuracao do agente, toda vinda de variavel de ambiente (sync-agent/.env, fora do git).
-// Padroes pensados pra ser seguro rodar sem pensar: fonte MOCK e destino arquivo local.
+// Nomes seguem a secao 2.1 do docs/INTEGRACAO_WINTHOR.md.
+// Padroes pensados pra ser seguro rodar sem pensar: SYNC_MODE=mock e destino arquivo local.
 // Apontar pro Turso remoto exige SYNC_PERMITIR_REMOTO=1 explicito.
 import path from 'path';
 import dotenv from 'dotenv';
 import type { NomeEntidade } from './entidades';
+import { dentroDaFaixa, minutosDoDia, type Faixa } from './util/datas';
 
 export const RAIZ_AGENTE = path.join(__dirname, '..');
+export const ARQUIVO_LOCK = path.join(RAIZ_AGENTE, 'dados', 'agente.lock');
 
 export function carregarDotenv(): void {
   dotenv.config({ path: path.join(RAIZ_AGENTE, '.env'), quiet: true });
@@ -14,35 +17,30 @@ export function carregarDotenv(): void {
 export interface ConfigOracle {
   usuario: string;
   senha: string;
-  connectString: string; // host:porta/service
-  schema: string | null; // dono das tabelas PC* (ALTER SESSION SET CURRENT_SCHEMA)
+  connectString: string; // host:1521/service_name
+  callTimeoutMs: number;
 }
 
 export interface Config {
-  fonte: 'mock' | 'oracle';
-  oracle: ConfigOracle | null; // null quando fonte = mock
+  modo: 'mock' | 'oracle';
+  oracle: ConfigOracle | null; // null quando modo = mock
   destino: { url: string; authToken: string | undefined; permitirRemoto: boolean };
   filial: string;
   tamanhoPagina: number;
-  intervaloCicloMin: number;
-  intervalosEntidadeMin: Record<NomeEntidade, number>;
-  sobreposicaoMin: number;
-  horario: { inicio: number; fim: number } | null; // minutos do dia; null = 24h
-  produtosModo: 'incremental' | 'snapshot';
-  pedidosDias: number;
-  pedidosAbertosDiasMax: number;
-  cargasDias: number;
-  cargasAbertasDiasMax: number;
-  mock: { pasta: string; hoje: string; falharNaPagina: number | null };
+  intervaloSeg: number;
+  intervaloOndaSeg: number;
+  janelaOnda: Faixa;
+  horario: Faixa | null; // null = 24h
+  // 0 = roda em todo ciclo
+  intervaloEtapaMin: Record<NomeEntidade, number>;
+  margemCheckpointMin: number;
+  produtosModo: 'incremental' | 'completa';
+  mock: { pasta: string; falharNaPagina: number | null };
 }
 
-const INTERVALOS_PADRAO: Record<NomeEntidade, number> = {
-  estoque: 10,
-  pedidos: 10,
-  cargas: 10,
-  lotes: 30,
+const INTERVALO_ETAPA_PADRAO: Record<NomeEntidade, number> = {
+  estoque: 0,
   produtos: 60,
-  embalagens: 60,
 };
 
 type Env = Record<string, string | undefined>;
@@ -61,80 +59,81 @@ function inteiro(env: Env, nome: string, padrao: number, min = 0): number {
 
 function obrigatorio(env: Env, nome: string): string {
   const v = texto(env, nome);
-  if (!v) throw new Error(`${nome} nao definido no .env (obrigatorio com SYNC_FONTE=oracle)`);
+  if (!v) throw new Error(`${nome} nao definido no .env (obrigatorio com SYNC_MODE=oracle)`);
   return v;
 }
 
-function minutosDoDia(hhmm: string, nome: string): number {
-  const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
-  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error(`${nome} invalido: "${hhmm}" (use HH:MM-HH:MM)`);
-  return Number(m[1]) * 60 + Number(m[2]);
+function faixa(env: Env, nomeInicio: string, nomeFim: string, inicio: string, fim: string): Faixa {
+  return {
+    inicio: minutosDoDia(texto(env, nomeInicio, inicio), nomeInicio),
+    fim: minutosDoDia(texto(env, nomeFim, fim), nomeFim),
+  };
 }
 
 export function carregarConfig(env: Env = process.env): Config {
-  const fonte = texto(env, 'SYNC_FONTE', 'mock');
-  if (fonte !== 'mock' && fonte !== 'oracle') throw new Error(`SYNC_FONTE invalido: "${fonte}" (mock | oracle)`);
+  const modo = texto(env, 'SYNC_MODE', 'mock');
+  if (modo !== 'mock' && modo !== 'oracle') throw new Error(`SYNC_MODE invalido: "${modo}" (mock | oracle)`);
 
   let oracle: ConfigOracle | null = null;
-  if (fonte === 'oracle') {
-    const schema = texto(env, 'WINTHOR_DB_SCHEMA');
-    if (schema && !/^[A-Za-z][A-Za-z0-9_$#]*$/.test(schema)) throw new Error('WINTHOR_DB_SCHEMA invalido');
+  if (modo === 'oracle') {
+    const connectString = obrigatorio(env, 'WINTHOR_DB_CONNECT_STRING');
+    if (!/^[^\s/:]+:\d+\/\S+$/.test(connectString)) {
+      throw new Error('WINTHOR_DB_CONNECT_STRING invalido (formato host:1521/service_name)');
+    }
     oracle = {
       usuario: obrigatorio(env, 'WINTHOR_DB_USER'),
       senha: obrigatorio(env, 'WINTHOR_DB_PASSWORD'),
-      connectString: `${obrigatorio(env, 'WINTHOR_DB_HOST')}:${inteiro(env, 'WINTHOR_DB_PORT', 1521, 1)}/${obrigatorio(env, 'WINTHOR_DB_SERVICE')}`,
-      schema: schema ? schema.toUpperCase() : null,
+      connectString,
+      callTimeoutMs: inteiro(env, 'ORACLE_CALL_TIMEOUT_MS', 30_000, 1000),
     };
   }
 
-  const horarioBruto = texto(env, 'SYNC_HORARIO', '06:00-20:00');
-  let horario: Config['horario'] = null;
+  // fora desta faixa o loop nao consulta Oracle nem Turso. Padrao cobre a janela de onda
+  // (ate 20:30) com folga. Vazio = 24h.
+  const horarioBruto = texto(env, 'SYNC_HORARIO', '06:00-21:00');
+  let horario: Faixa | null = null;
   if (horarioBruto) {
     const [ini, fim] = horarioBruto.split('-');
     horario = { inicio: minutosDoDia(ini ?? '', 'SYNC_HORARIO'), fim: minutosDoDia(fim ?? '', 'SYNC_HORARIO') };
   }
 
-  const intervalosEntidadeMin = { ...INTERVALOS_PADRAO };
-  for (const nome of Object.keys(intervalosEntidadeMin) as NomeEntidade[]) {
-    intervalosEntidadeMin[nome] = inteiro(env, `SYNC_INTERVALO_${nome.toUpperCase()}_MIN`, INTERVALOS_PADRAO[nome], 1);
+  const intervaloEtapaMin = { ...INTERVALO_ETAPA_PADRAO };
+  for (const nome of Object.keys(intervaloEtapaMin) as NomeEntidade[]) {
+    intervaloEtapaMin[nome] = inteiro(env, `SYNC_INTERVALO_${nome.toUpperCase()}_MINUTOS`, INTERVALO_ETAPA_PADRAO[nome], 0);
   }
 
   const produtosModo = texto(env, 'PRODUTOS_MODO', 'incremental');
-  if (produtosModo !== 'incremental' && produtosModo !== 'snapshot') throw new Error('PRODUTOS_MODO invalido (incremental | snapshot)');
+  if (produtosModo !== 'incremental' && produtosModo !== 'completa') throw new Error('PRODUTOS_MODO invalido (incremental | completa)');
 
-  const hoje = texto(env, 'MOCK_HOJE', '2026-12-08');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(hoje)) throw new Error('MOCK_HOJE invalido (YYYY-MM-DD)');
   const falha = inteiro(env, 'MOCK_FALHAR_NA_PAGINA', 0);
 
   return {
-    fonte,
+    modo,
     oracle,
     destino: {
-      url: texto(env, 'SYNC_DESTINO_URL', `file:${path.join(RAIZ_AGENTE, 'dados', 'espelho-local.sqlite')}`),
-      authToken: texto(env, 'SYNC_DESTINO_TOKEN') || undefined,
+      url: texto(env, 'TURSO_DATABASE_URL') || `file:${path.join(RAIZ_AGENTE, 'dados', 'espelho-local.sqlite')}`,
+      authToken: texto(env, 'TURSO_AUTH_TOKEN') || undefined,
       permitirRemoto: texto(env, 'SYNC_PERMITIR_REMOTO') === '1',
     },
     filial: texto(env, 'WINTHOR_FILIAL', '1'),
     tamanhoPagina: inteiro(env, 'SYNC_PAGINA', 500, 1),
-    intervaloCicloMin: inteiro(env, 'SYNC_INTERVALO_MIN', 10, 1),
-    intervalosEntidadeMin,
-    sobreposicaoMin: inteiro(env, 'SYNC_SOBREPOSICAO_MIN', 10, 0),
+    intervaloSeg: inteiro(env, 'SYNC_INTERVALO_SEGUNDOS', 60, 5),
+    intervaloOndaSeg: inteiro(env, 'SYNC_INTERVALO_ONDA_SEGUNDOS', 30, 5),
+    janelaOnda: faixa(env, 'SYNC_JANELA_ONDA_INICIO', 'SYNC_JANELA_ONDA_FIM', '17:30', '20:30'),
     horario,
+    intervaloEtapaMin,
+    margemCheckpointMin: inteiro(env, 'SYNC_MARGEM_CHECKPOINT_MINUTOS', 5, 0),
     produtosModo,
-    pedidosDias: inteiro(env, 'PEDIDOS_DIAS', 15, 1),
-    pedidosAbertosDiasMax: inteiro(env, 'PEDIDOS_ABERTOS_DIAS_MAX', 90, 1),
-    cargasDias: inteiro(env, 'CARGAS_DIAS', 15, 1),
-    cargasAbertasDiasMax: inteiro(env, 'CARGAS_ABERTAS_DIAS_MAX', 90, 1),
     mock: {
-      pasta: texto(env, 'MOCK_PASTA', path.join(RAIZ_AGENTE, 'mock')),
-      hoje,
+      pasta: texto(env, 'MOCK_PASTA') || path.join(RAIZ_AGENTE, 'mock'),
       falharNaPagina: falha > 0 ? falha : null,
     },
   };
 }
 
 // Trava de seguranca: destino que nao e arquivo local (libsql://, https://, ws://) so com
-// SYNC_PERMITIR_REMOTO=1. Evita apontar sem querer pro Turso de producao.
+// SYNC_PERMITIR_REMOTO=1. Evita apontar sem querer pro Turso de producao (o nome
+// TURSO_DATABASE_URL e o mesmo do backend: se o shell tiver a variavel de producao, a trava segura).
 export function ehDestinoRemoto(url: string): boolean {
   return !url.startsWith('file:') && url !== ':memory:';
 }
@@ -142,7 +141,7 @@ export function ehDestinoRemoto(url: string): boolean {
 export function validarDestino(cfg: Config): void {
   if (ehDestinoRemoto(cfg.destino.url) && !cfg.destino.permitirRemoto) {
     throw new Error(
-      'Destino remoto bloqueado: SYNC_DESTINO_URL nao e arquivo local. ' +
+      'Destino remoto bloqueado: TURSO_DATABASE_URL nao e arquivo local. ' +
         'Para gravar no Turso remoto defina SYNC_PERMITIR_REMOTO=1 (so depois de aprovado).',
     );
   }
@@ -153,9 +152,16 @@ export function descreverDestino(url: string): string {
   return url.replace(/\?.*$/, '').replace(/\/\/[^@/]*@/, '//***@');
 }
 
+// So o host: a connection string completa (com service name) nunca vai pro log.
+export function descreverOracle(connectString: string): string {
+  return `${connectString.split(':')[0]}:***`;
+}
+
 export function dentroDoHorario(cfg: Config, agora = new Date()): boolean {
-  if (!cfg.horario) return true;
-  const m = agora.getHours() * 60 + agora.getMinutes();
-  const { inicio, fim } = cfg.horario;
-  return inicio <= fim ? m >= inicio && m < fim : m >= inicio || m < fim;
+  return !cfg.horario || dentroDaFaixa(cfg.horario, agora);
+}
+
+// 30 s na janela de onda (faturamento das cargas), 60 s no resto do dia
+export function intervaloDoCicloSeg(cfg: Config, agora = new Date()): number {
+  return dentroDaFaixa(cfg.janelaOnda, agora) ? cfg.intervaloOndaSeg : cfg.intervaloSeg;
 }

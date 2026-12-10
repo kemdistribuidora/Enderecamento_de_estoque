@@ -1,39 +1,52 @@
-// Fonte simulada: le mock/*.json (linhas com os mesmos nomes de coluna que a consulta Oracle
-// devolve) e aplica o MESMO filtro, chave, ordem e paginacao da consulta real (receitas de
-// src/oracle/consultas.ts). Serve pra testar checkpoint, paginacao e gravacao sem conexao.
+// Fonte simulada: le mock/<tabela>.json (linhas com os mesmos nomes de coluna que a consulta
+// Oracle devolve, datas ja no formato do TO_CHAR) e aplica o MESMO filtro, chave, ordem e
+// paginacao da consulta real (receitas de src/oracle/consultas.ts). Serve pra testar
+// checkpoint, paginacao e gravacao sem conexao.
 // MOCK_FALHAR_NA_PAGINA=N simula queda do Oracle na N-esima leitura de pagina.
 import fs from 'fs';
 import path from 'path';
 import type { LinhaFonte, NomeEntidade } from '../entidades';
-import { CONSULTAS, CONSULTA_ITENS, chaveJs, dtRefJs, type ContextoConsulta } from '../oracle/consultas';
+import { CONSULTAS, chaveJs, dtRefJs, passaFiltroIncrementalJs, type ContextoConsulta } from '../oracle/consultas';
 import { compararCursor, type FonteDados, type PedidoPagina } from './tipos';
 
-export type DadosMock = Record<NomeEntidade | 'pedidos_itens', Record<string, unknown>[]>;
+export type DadosMock = Record<NomeEntidade, Record<string, unknown>[]>;
 
-const ARQUIVOS: Array<NomeEntidade | 'pedidos_itens'> = ['produtos', 'embalagens', 'estoque', 'lotes', 'pedidos', 'pedidos_itens', 'cargas'];
+// arquivo com o nome da tabela do WinThor
+export const ARQUIVOS_MOCK: Record<NomeEntidade, string> = {
+  estoque: 'pcest.json',
+  produtos: 'pcprodut.json',
+};
 
 export function carregarDadosMock(pasta: string): DadosMock {
   const dados = {} as DadosMock;
-  for (const nome of ARQUIVOS) {
-    const arquivo = path.join(pasta, `${nome}.json`);
-    dados[nome] = fs.existsSync(arquivo) ? JSON.parse(fs.readFileSync(arquivo, 'utf-8')) : [];
+  for (const [nome, arquivo] of Object.entries(ARQUIVOS_MOCK) as Array<[NomeEntidade, string]>) {
+    const caminho = path.join(pasta, arquivo);
+    dados[nome] = fs.existsSync(caminho) ? JSON.parse(fs.readFileSync(caminho, 'utf-8')) : [];
   }
   return dados;
 }
 
+export interface OpcoesMock {
+  falharNaPagina?: number | null; // queda de conexao na N-esima pagina lida
+  erroNaEtapa?: Partial<Record<NomeEntidade, string>>; // erro de consulta (ex.: ORA-00904) numa etapa
+}
+
 export class FonteMock implements FonteDados {
   readonly nome = 'mock' as const;
-  private paginasLidas = 0;
+  paginasLidas = 0;
+  aberturas = 0;
   private aberta = false;
 
   constructor(
     private readonly dados: DadosMock,
     private readonly ctx: ContextoConsulta,
-    private readonly falharNaPagina: number | null = null,
+    private readonly opcoes: OpcoesMock = {},
   ) {}
 
   async abrir(): Promise<void> {
+    if (this.aberta) return;
     this.aberta = true;
+    this.aberturas++;
   }
 
   async fechar(): Promise<void> {
@@ -49,43 +62,23 @@ export class FonteMock implements FonteDados {
   async lerPagina(p: PedidoPagina): Promise<LinhaFonte[]> {
     this.exigirAberta();
     this.paginasLidas++;
-    if (this.falharNaPagina !== null && this.paginasLidas === this.falharNaPagina) {
+    if (this.opcoes.falharNaPagina && this.paginasLidas === this.opcoes.falharNaPagina) {
       throw new Error('MOCK: falha simulada, ORA-03113: end-of-file on communication channel');
     }
-    const q = CONSULTAS[p.entidade];
-    const incremental = p.modo === 'incremental';
-    if (incremental && !q.dataAlteracao) throw new Error(`${p.entidade} nao suporta modo incremental`);
+    const erro = this.opcoes.erroNaEtapa?.[p.entidade];
+    if (erro) throw new Error(erro);
 
+    const q = CONSULTAS[p.entidade];
     const linhas: LinhaFonte[] = this.dados[p.entidade]
       .filter((l) => q.filtroMock(l, this.ctx))
-      .filter((l) => {
-        // igual ao filtro "coluna >= :dt_min" do SQL: fora da carga inicial, data NULL nao entra
-        if (!incremental || p.cargaInicial) return true;
-        const v = l[q.dataAlteracao!.alias];
-        return v !== null && v !== undefined && String(v) >= p.apos.dt;
-      })
-      .map((l) => ({
-        ...l,
-        ...(incremental ? { DT_REF: dtRefJs(l, q.dataAlteracao!.alias) } : {}),
-        CHAVE_REF: chaveJs(l, q.chave),
-      }));
+      .filter((l) => p.modo === 'completa' || passaFiltroIncrementalJs(l, q.datas, p.dtMin ?? ''))
+      .map((l) => ({ ...l, DT_REF: dtRefJs(l, q.datas), CHAVE_REF: chaveJs(l, q.chave) }));
 
-    const cursorDe = (l: LinhaFonte) => ({ dt: incremental ? (l.DT_REF as string) : '', chave: l.CHAVE_REF });
-    const apos = { dt: incremental ? p.apos.dt : '', chave: p.apos.chave };
+    const cursorDe = (l: LinhaFonte) => ({ dt: l.DT_REF, chave: l.CHAVE_REF });
     return linhas
-      .filter((l) => compararCursor(cursorDe(l), apos) > 0)
+      .filter((l) => compararCursor(cursorDe(l), p.apos) > 0)
       .sort((a, b) => compararCursor(cursorDe(a), cursorDe(b)))
       .slice(0, p.limite);
-  }
-
-  async lerItensPedidos(numpeds: string[]): Promise<LinhaFonte[]> {
-    this.exigirAberta();
-    if (numpeds.length === 0 || numpeds.length > 1000) throw new Error('lerItensPedidos: entre 1 e 1000 pedidos');
-    const alvo = new Set(numpeds);
-    return this.dados.pedidos_itens
-      .filter((l) => alvo.has(String(l.NUMPED)))
-      .map((l) => ({ ...l, CHAVE_REF: chaveJs(l, CONSULTA_ITENS.chave) }))
-      .sort((a, b) => (a.CHAVE_REF < b.CHAVE_REF ? -1 : a.CHAVE_REF > b.CHAVE_REF ? 1 : 0));
   }
 
   ehErroConexao(erro: unknown): boolean {

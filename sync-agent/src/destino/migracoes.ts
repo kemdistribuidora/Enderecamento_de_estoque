@@ -7,7 +7,8 @@ import fs from 'fs';
 import path from 'path';
 import { RAIZ_AGENTE } from '../config';
 import type { Logger } from '../log';
-import { agoraLocal, type Destino } from './turso';
+import { isoLocal } from '../util/datas';
+import type { Destino } from './turso';
 
 export const PASTA_MIGRACOES = path.join(RAIZ_AGENTE, 'migrations');
 
@@ -27,7 +28,7 @@ export async function aplicarMigracoes(destino: Destino, log: Logger, pasta = PA
     await destino.db.executeMultiple(sql);
     await destino.db.execute({
       sql: `INSERT INTO sync_migracoes (nome, aplicada_em) VALUES (?, ?)`,
-      args: [arquivo, agoraLocal()],
+      args: [arquivo, isoLocal()],
     });
     novas.push(arquivo);
   }

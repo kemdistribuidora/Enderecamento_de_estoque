@@ -5,7 +5,7 @@
 import type { LinhaFonte, ModoSync, NomeEntidade } from '../entidades';
 
 // Posicao de leitura (keyset). Proxima pagina = linhas DEPOIS de (dt, chave) na ordem
-// (DT_REF, CHAVE_REF). Nos modos snapshot/janela so a chave conta.
+// (DT_REF, CHAVE_REF).
 export interface Cursor {
   dt: string;
   chave: string;
@@ -21,21 +21,20 @@ export interface PedidoPagina {
   modo: ModoSync;
   apos: Cursor;
   limite: number;
-  // incremental: primeira carga (sem checkpoint) le tudo, inclusive data NULL
-  cargaInicial: boolean;
+  // incremental: data minima de alteracao (checkpoint - margem). completa: null
+  dtMin: string | null;
 }
 
 export interface FonteDados {
   readonly nome: 'oracle' | 'mock';
+  // idempotente: se ja estiver aberta, reaproveita (o loop mantem 1 conexao entre ciclos)
   abrir(): Promise<void>;
   fechar(): Promise<void>;
-  // abre transacao somente leitura (visao consistente entre paginas/itens) e marca a acao
+  // abre transacao somente leitura (visao consistente entre paginas) e marca a acao da sessao
   iniciarLeitura(entidade: string): Promise<void>;
   terminarLeitura(): Promise<void>;
   lerPagina(pedido: PedidoPagina): Promise<LinhaFonte[]>;
-  // itens dos pedidos informados (max 1000 por chamada, limite do IN do Oracle)
-  lerItensPedidos(numpeds: string[]): Promise<LinhaFonte[]>;
-  // erro de rede/sessao: nao adianta tentar as outras entidades neste ciclo
+  // erro de rede/sessao: nao adianta tentar as outras etapas neste ciclo, e a conexao e descartada
   ehErroConexao(erro: unknown): boolean;
 }
 

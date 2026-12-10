@@ -9,10 +9,11 @@ import fs from 'fs';
 import path from 'path';
 import { createClient, type Client, type InStatement, type InValue } from '@libsql/client';
 import { descreverDestino, validarDestino, type Config } from '../config';
-import type { DefTabela, LinhaEspelho } from '../entidades';
+import { colunasDestino, type DefTabela, type LinhaEspelho, type ModoSync } from '../entidades';
 import type { Cursor } from '../fonte/tipos';
 
 const LOTE_IN = 500;
+export const DIAS_HISTORICO_EXECUCOES = 30;
 
 export function exigirTabelaDoAgente(tabela: string): void {
   if (!/^(winthor_|sync_)[a-z_]+$/.test(tabela)) {
@@ -20,19 +21,28 @@ export function exigirTabelaDoAgente(tabela: string): void {
   }
 }
 
-// data/hora local da maquina do agente, mesmo formato das datas do WinThor
-export function agoraLocal(d = new Date()): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+export interface Checkpoint {
+  fonte: string;
+  ultimo_valor: string | null; // cursor: data no formato do Oracle 'YYYY-MM-DD HH:MM:SS'
+  ultima_chave: string | null;
+  ultima_completa: string | null; // ISO: quando terminou a ultima carga completa
+  ultima_execucao_ok: string | null; // ISO
+  ultima_tentativa: string | null;
+  status: string | null;
+  ultimo_erro: string | null;
 }
 
-export interface Checkpoint {
-  entidade: string;
-  dt_ref: string | null;
-  chave_ref: string | null;
-  ultima_execucao_ok: string | null;
-  ultima_tentativa: string | null;
-  ultimo_erro: string | null;
+export interface Execucao {
+  fonte: string;
+  modo: ModoSync;
+  origem: 'oracle' | 'mock';
+  iniciado_em: string;
+  finalizado_em: string;
+  registros_lidos: number;
+  registros_gravados: number;
+  duracao_ms: number;
+  status: string;
+  erro: string | null;
 }
 
 export class Destino {
@@ -53,7 +63,7 @@ export class Destino {
   }
 
   async verificarMigracao(): Promise<void> {
-    const rs = await this.db.execute(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_checkpoint'`);
+    const rs = await this.db.execute(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_checkpoints'`);
     if (rs.rows.length === 0) throw new Error('tabelas do espelho nao existem neste destino: rode "npm run migrate" antes');
   }
 
@@ -71,22 +81,9 @@ export class Destino {
     return mapa;
   }
 
-  async hashesItensDosPedidos(numpeds: string[]): Promise<Map<string, string>> {
-    const mapa = new Map<string, string>();
-    for (let i = 0; i < numpeds.length; i += LOTE_IN) {
-      const parte = numpeds.slice(i, i + LOTE_IN);
-      const rs = await this.db.execute({
-        sql: `SELECT chave, hash FROM winthor_pedidos_itens WHERE numped IN (${parte.map(() => '?').join(', ')})`,
-        args: parte,
-      });
-      for (const r of rs.rows) mapa.set(String(r.chave), String(r.hash));
-    }
-    return mapa;
-  }
-
   stmtUpsert(def: DefTabela, linha: LinhaEspelho, agora: string): InStatement {
     exigirTabelaDoAgente(def.tabela);
-    const cols = def.colunas.map((c) => c.destino);
+    const cols = colunasDestino(def);
     const todas = ['chave', ...cols, 'hash', 'sincronizado_em'];
     const args: InValue[] = [linha.chave, ...cols.map((c) => linha.valores[c]), linha.hash, agora];
     return {
@@ -97,27 +94,18 @@ export class Destino {
     };
   }
 
-  stmtsExcluir(tabela: string, chaves: string[]): InStatement[] {
-    exigirTabelaDoAgente(tabela);
-    const stmts: InStatement[] = [];
-    for (let i = 0; i < chaves.length; i += LOTE_IN) {
-      const parte = chaves.slice(i, i + LOTE_IN);
-      stmts.push({ sql: `DELETE FROM ${tabela} WHERE chave IN (${parte.map(() => '?').join(', ')})`, args: parte });
-    }
-    return stmts;
-  }
-
-  stmtCheckpointCursor(entidade: string, cursor: Cursor, agora: string): InStatement {
+  stmtCheckpointCursor(fonte: string, cursor: Cursor, agora: string): InStatement {
     return {
       sql:
-        `INSERT INTO sync_checkpoint (entidade, dt_ref, chave_ref, atualizado_em) VALUES (?, ?, ?, ?)` +
-        ` ON CONFLICT(entidade) DO UPDATE SET dt_ref = excluded.dt_ref, chave_ref = excluded.chave_ref, atualizado_em = excluded.atualizado_em`,
-      args: [entidade, cursor.dt, cursor.chave, agora],
+        `INSERT INTO sync_checkpoints (fonte, ultimo_valor, ultima_chave, atualizado_em) VALUES (?, ?, ?, ?)` +
+        ` ON CONFLICT(fonte) DO UPDATE SET ultimo_valor = excluded.ultimo_valor, ultima_chave = excluded.ultima_chave,` +
+        ` atualizado_em = excluded.atualizado_em`,
+      args: [fonte, cursor.dt, cursor.chave, agora],
     };
   }
 
-  // Grava a pagina inteira (upserts + exclusoes + checkpoint) numa transacao so: ou entra
-  // tudo, ou nada. Se cair no meio, o checkpoint continua apontando pra ultima pagina gravada.
+  // Grava a pagina inteira (upserts + checkpoint) numa transacao so: ou entra tudo, ou nada.
+  // Se cair no meio, o checkpoint continua apontando pra ultima pagina gravada.
   async gravarLote(stmts: InStatement[]): Promise<void> {
     if (stmts.length === 0) return;
     await this.db.batch(stmts, 'write');
@@ -125,46 +113,54 @@ export class Destino {
 
   async lerCheckpoints(): Promise<Map<string, Checkpoint>> {
     const rs = await this.db.execute(
-      `SELECT entidade, dt_ref, chave_ref, ultima_execucao_ok, ultima_tentativa, ultimo_erro FROM sync_checkpoint`,
+      `SELECT fonte, ultimo_valor, ultima_chave, ultima_completa, ultima_execucao_ok, ultima_tentativa, status, ultimo_erro` +
+        ` FROM sync_checkpoints`,
     );
     const mapa = new Map<string, Checkpoint>();
-    for (const r of rs.rows as unknown as Checkpoint[]) mapa.set(String(r.entidade), { ...r });
+    for (const r of rs.rows as unknown as Checkpoint[]) mapa.set(String(r.fonte), { ...r });
     return mapa;
   }
 
-  async marcarOk(entidade: string, agora: string, linhasGravadas: number): Promise<void> {
+  async marcarOk(fonte: string, agora: string, linhasGravadas: number, completa: boolean): Promise<void> {
     await this.db.execute({
       sql:
-        `INSERT INTO sync_checkpoint (entidade, ultima_execucao_ok, ultima_tentativa, ultimo_erro, linhas_ultima_execucao, atualizado_em)` +
-        ` VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(entidade) DO UPDATE SET ultima_execucao_ok = excluded.ultima_execucao_ok,` +
-        ` ultima_tentativa = excluded.ultima_tentativa, ultimo_erro = NULL, linhas_ultima_execucao = excluded.linhas_ultima_execucao,` +
-        ` atualizado_em = excluded.atualizado_em`,
-      args: [entidade, agora, agora, linhasGravadas, agora],
+        `INSERT INTO sync_checkpoints (fonte, ultima_completa, ultima_execucao_ok, ultima_tentativa, status, ultimo_erro,` +
+        ` linhas_ultima_execucao, atualizado_em) VALUES (?, ?, ?, ?, 'ok', NULL, ?, ?)` +
+        ` ON CONFLICT(fonte) DO UPDATE SET` +
+        ` ultima_completa = COALESCE(excluded.ultima_completa, sync_checkpoints.ultima_completa),` +
+        ` ultima_execucao_ok = excluded.ultima_execucao_ok, ultima_tentativa = excluded.ultima_tentativa, status = 'ok',` +
+        ` ultimo_erro = NULL, linhas_ultima_execucao = excluded.linhas_ultima_execucao, atualizado_em = excluded.atualizado_em`,
+      args: [fonte, completa ? agora : null, agora, agora, linhasGravadas, agora],
     });
   }
 
-  // so registra o erro: NAO mexe em dt_ref/chave_ref (checkpoint fica no ultimo ponto gravado)
-  async marcarErro(entidade: string, agora: string, erro: string): Promise<void> {
+  // so registra o erro: NAO mexe no cursor nem em ultima_completa (checkpoint fica no ultimo
+  // ponto gravado; carga completa interrompida e refeita no proximo ciclo)
+  async marcarErro(fonte: string, agora: string, erro: string): Promise<void> {
     await this.db.execute({
       sql:
-        `INSERT INTO sync_checkpoint (entidade, ultima_tentativa, ultimo_erro, atualizado_em) VALUES (?, ?, ?, ?)` +
-        ` ON CONFLICT(entidade) DO UPDATE SET ultima_tentativa = excluded.ultima_tentativa, ultimo_erro = excluded.ultimo_erro,` +
-        ` atualizado_em = excluded.atualizado_em`,
-      args: [entidade, agora, erro.slice(0, 1000), agora],
+        `INSERT INTO sync_checkpoints (fonte, ultima_tentativa, status, ultimo_erro, atualizado_em) VALUES (?, ?, 'erro', ?, ?)` +
+        ` ON CONFLICT(fonte) DO UPDATE SET ultima_tentativa = excluded.ultima_tentativa, status = 'erro',` +
+        ` ultimo_erro = excluded.ultimo_erro, atualizado_em = excluded.atualizado_em`,
+      args: [fonte, agora, erro.slice(0, 1000), agora],
     });
   }
 
-  async registrarExecucao(e: {
-    iniciado_em: string;
-    terminado_em: string;
-    fonte: string;
-    status: 'ok' | 'parcial' | 'falha';
-    resumo: unknown;
-    erro: string | null;
-  }): Promise<void> {
+  async registrarExecucao(e: Execucao): Promise<void> {
     await this.db.execute({
-      sql: `INSERT INTO sync_execucoes (iniciado_em, terminado_em, fonte, status, resumo, erro) VALUES (?, ?, ?, ?, ?, ?)`,
-      args: [e.iniciado_em, e.terminado_em, e.fonte, e.status, JSON.stringify(e.resumo), e.erro?.slice(0, 1000) ?? null],
+      sql:
+        `INSERT INTO sync_execucoes (fonte, modo, origem, iniciado_em, finalizado_em, registros_lidos, registros_gravados,` +
+        ` duracao_ms, status, erro) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        e.fonte, e.modo, e.origem, e.iniciado_em, e.finalizado_em, e.registros_lidos, e.registros_gravados,
+        e.duracao_ms, e.status, e.erro?.slice(0, 1000) ?? null,
+      ],
     });
+  }
+
+  // historico de execucoes: guarda so os ultimos DIAS_HISTORICO_EXECUCOES dias
+  async limparExecucoesAntigas(antesDe: string): Promise<number> {
+    const rs = await this.db.execute({ sql: `DELETE FROM sync_execucoes WHERE iniciado_em < ?`, args: [antesDe] });
+    return rs.rowsAffected;
   }
 }

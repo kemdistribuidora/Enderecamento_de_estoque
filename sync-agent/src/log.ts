@@ -1,6 +1,6 @@
 // Log em linha: "2026-12-08 10:00:00 INFO  [pedidos] pagina 2: 500 lidas, 3 gravadas".
 // Nunca logar senha/token: config so expoe destino via descreverDestino().
-import { agoraLocal } from './destino/turso';
+import { isoLocal } from './util/datas';
 
 export type Nivel = 'INFO' | 'AVISO' | 'ERRO';
 
@@ -11,7 +11,7 @@ export interface Logger {
 }
 
 function escrever(nivel: Nivel, msg: string): void {
-  const linha = `${agoraLocal()} ${nivel.padEnd(5)} ${msg}`;
+  const linha = `${isoLocal().slice(0, 19).replace('T', ' ')} ${nivel.padEnd(5)} ${msg}`;
   if (nivel === 'ERRO') console.error(linha);
   else console.log(linha);
 }
