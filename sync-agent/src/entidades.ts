@@ -88,6 +88,7 @@ export const TABELAS: Record<NomeEntidade, DefTabela> = {
       c('peso_liq', 'PESOLIQ', 'numero'),
       c('peso_bruto', 'PESOBRUTO', 'numero'),
       c('codauxiliar', 'CODAUXILIAR', 'codigo'),
+      c('codfornec', 'CODFORNEC', 'codigo'), // filtro por fornecedor (mesmo da D860)
       c('dt_cadastro', 'DTCADASTRO', 'data'),
       c('dt_exclusao', 'DTEXCLUSAO', 'data'),
       c('dt_ult_alter', 'DTULTALTER', 'data'), // validado 10/12: 100% preenchida, com hora

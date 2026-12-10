@@ -87,6 +87,7 @@ export const CONSULTAS: Record<NomeEntidade, ConsultaEntidade> = {
       ['PESOLIQ', 'P.PESOLIQ'],
       ['PESOBRUTO', 'P.PESOBRUTO'],
       ['CODAUXILIAR', 'P.CODAUXILIAR'],
+      ['CODFORNEC', 'P.CODFORNEC'],
       ['DTCADASTRO', data('P.DTCADASTRO')],
       ['DTEXCLUSAO', data('P.DTEXCLUSAO')],
       ['DTULTALTER', data('P.DTULTALTER')],

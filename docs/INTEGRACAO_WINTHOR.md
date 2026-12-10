@@ -545,6 +545,8 @@ sync-agent/
 | 5 | Coluna = `DATAULTIMASITUACAOCFAT` (`DATE`). | ✅ Anotado para a Fase 2. |
 | extra | Índices da `PCEST`: `PCEST_PK (CODFILIAL, CODPROD)`, `IDX2 (CODPROD)`, `IDX3 (CODPROD, CODFILIAL, NUMTRANSENTULTENT)`, `IDX4 (CODPROD, CODFILIAL)`. Nenhum em `DTHORAULTALTDISP`. | ✅ O filtro `CODFILIAL = '1'` usa a PK (~1094 linhas por ciclo, leve). Não pedir índice à TOTVS. |
 | extra | `PCEST` filial 1: 1094 linhas, 697 com `QTESTGER > 0`, 108 com `DTHORAULTALTDISP` NULL. `PCPRODUT`: 1094 linhas. | ✅ Volume pequeno: carga completa diária trivial. As 108 linhas sem data entram só pela completa. |
+| 6 | Agente (`npm run testar:conexao`): `PCPRODUT.DESCRICAO` chega correto pelo driver (`CAROÇO`, `PARMESÃO`). `PCCARREG.DESTINO` vem com encoding duplo já no banco (`EMERGÃŠNCIA`, `VIAMÃƒO/ALVORADA`) e com espaços à direita. | ✅ Correção da regra 7.7 confirmada (só age quando detecta o padrão). Texto sempre com `trim`. |
+| extra | Agente contra o Oracle (10/12, PC do Lucas): carga completa de 1094 estoque + 1094 produtos em ~2 s. `npm run comparar:d860` contra o SQL da D860 (`PCPRODUT LEFT JOIN PCEST` filial 1, saldo = `QTESTGER`): 1093 de 1094 iguais; 1 saldo diferente por tempo entre o export e o ciclo. | ✅ O espelho reproduz a D860: o WMS pode trocar o CSV pelo espelho (passo 2). |
 
 ---
 

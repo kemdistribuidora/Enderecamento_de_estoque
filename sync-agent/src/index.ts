@@ -6,6 +6,9 @@
 //                             janela de onda), so dentro de SYNC_HORARIO
 //   npm run status            checkpoints, ultimas execucoes, linhas por tabela
 //   npm run testar:conexao    (SYNC_MODE=oracle) conecta e le 1 linha de cada consulta
+//   npm run comparar:d860 -- arquivo.csv   confere o espelho contra um CSV da D860
+import fs from 'fs';
+import { compararD860, decodificarCsv, lerCsvD860, lerEspelhoD860 } from './comparar-d860';
 import { ARQUIVO_LOCK, carregarConfig, carregarDotenv, dentroDoHorario, descreverOracle, intervaloDoCicloSeg, type Config } from './config';
 import { aplicarMigracoes } from './destino/migracoes';
 import { Destino } from './destino/turso';
@@ -55,6 +58,7 @@ async function cmdOnce(cfg: Config, argv: string[]): Promise<number> {
   const fonte = criarFonte(cfg);
   try {
     await destino.verificarMigracao();
+    await destino.verificarOrigem(cfg.modo);
     log.info(`[once] fonte=${descreverFonte(cfg)} destino=${destino.descricao}`);
     const r = await executarCiclo(fonte, destino, cfg, log, args);
     if (r.status === 'nada_a_fazer') log.info('[once] nenhuma etapa devida (use --forcar ou --completa)');
@@ -71,6 +75,7 @@ async function cmdLoop(cfg: Config): Promise<void> {
   const lock = adquirirLock(ARQUIVO_LOCK);
   const destino = Destino.abrir(cfg);
   await destino.verificarMigracao();
+  await destino.verificarOrigem(cfg.modo);
   const fonte = criarFonte(cfg);
   let parar = false;
   let acordar: (() => void) | null = null;
@@ -210,6 +215,38 @@ async function cmdTestarConexao(cfg: Config): Promise<number> {
   return falhas === 0 ? 0 : 1;
 }
 
+async function cmdCompararD860(cfg: Config, argv: string[]): Promise<number> {
+  const arquivo = argv.find((a) => !a.startsWith('--'));
+  if (!arquivo) {
+    log.erro('uso: npm run comparar:d860 -- caminho/arquivo.csv');
+    return 1;
+  }
+  const { linhas: csv, invalidas } = lerCsvD860(decodificarCsv(fs.readFileSync(arquivo)));
+  const destino = Destino.abrir(cfg);
+  try {
+    await destino.verificarMigracao();
+    const espelho = await lerEspelhoD860(destino.db, cfg.filial);
+    const horaEspelho = (await destino.db.execute(`SELECT MAX(sincronizado_em) AS h FROM winthor_estoque`)).rows[0]?.h ?? '-';
+    const r = compararD860(csv, espelho);
+    console.log(`Destino: ${destino.descricao} (estoque sincronizado ate ${horaEspelho})`);
+    console.log(`CSV: ${r.produtos_csv} produtos | espelho: ${r.produtos_espelho} produtos | iguais: ${r.iguais}`);
+    console.log(`So no CSV: ${r.so_no_csv.length}${r.so_no_csv.length ? ` (${r.so_no_csv.slice(0, 20).join(', ')})` : ''}`);
+    console.log(`So no espelho: ${r.so_no_espelho} (normal se o CSV foi filtrado por produto/fornecedor)`);
+    if (invalidas.length) console.log(`Linhas invalidas no CSV: ${invalidas.length} (ex.: linha ${invalidas[0].linha}: ${invalidas[0].conteudo})`);
+    const porCampo = new Map<string, number>();
+    for (const d of r.diferencas) porCampo.set(d.campo, (porCampo.get(d.campo) ?? 0) + 1);
+    console.log(`Diferencas: ${r.diferencas.length}${porCampo.size ? ` (${[...porCampo].map(([c, n]) => `${c}: ${n}`).join(', ')})` : ''}`);
+    for (const d of r.diferencas.slice(0, 50)) {
+      console.log(`  ${d.codigo.padStart(6)} ${String(d.campo).padEnd(13)} D860=${JSON.stringify(d.d860)} espelho=${JSON.stringify(d.espelho)}`);
+    }
+    if (r.diferencas.length > 50) console.log(`  ... mais ${r.diferencas.length - 50}`);
+    if (porCampo.has('saldo')) console.log('Saldo diferente pode ser so tempo: exporte a D860 e rode "npm run sync:once" logo em seguida.');
+    return r.diferencas.length === 0 && r.so_no_csv.length === 0 && invalidas.length === 0 ? 0 : 1;
+  } finally {
+    destino.fechar();
+  }
+}
+
 async function main(): Promise<void> {
   carregarDotenv();
   const [comando, ...resto] = process.argv.slice(2);
@@ -227,8 +264,11 @@ async function main(): Promise<void> {
     case 'testar-conexao':
       process.exitCode = await cmdTestarConexao(cfg);
       return;
+    case 'comparar-d860':
+      process.exitCode = await cmdCompararD860(cfg, resto);
+      return;
     default:
-      console.log('uso: tsx src/index.ts <migrate | once [--forcar] [--completa] [--etapa=a,b] | loop | status | testar-conexao>');
+      console.log('uso: tsx src/index.ts <migrate | once [--forcar] [--completa] [--etapa=a,b] | loop | status | testar-conexao | comparar-d860 arquivo.csv>');
       process.exitCode = 1;
   }
 }

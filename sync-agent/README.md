@@ -81,7 +81,7 @@ npm run sync:once -- --completa             # força carga completa
 npm run sync:once -- --forcar --etapa=produtos   # ignora o intervalo de 60 min
 npm run sync:loop           # loop (Ctrl+C termina a página atual e sai)
 npm run status              # checkpoints, erros, linhas, últimas execuções
-npm test                    # 118 verificações
+npm test                    # 124 verificações
 npm run typecheck
 ```
 
@@ -96,9 +96,10 @@ Simular queda do Oracle: `MOCK_FALHAR_NA_PAGINA=2 SYNC_PAGINA=2 npm run sync:onc
 1. Rodar `queries/validacoes.sql` no SQL Developer e anotar os resultados (pendências 1, 3, 4, 5).
 2. Preencher no `.env`: `SYNC_MODE=oracle`, `WINTHOR_DB_USER`, `WINTHOR_DB_PASSWORD`, `WINTHOR_DB_CONNECT_STRING`. Destino continua local.
 3. `npm run testar:conexao`: conecta, lê **1 linha** de cada consulta (completa e incremental) e mostra amostras de texto com acento (pendência 6: se vier `VIAMÃƒO`, o agente corrige). Erro `ORA-00904` = coluna com nome errado. Não grava nada.
-4. `npm run sync:once`, conferir `npm run status`: esperado ~694 produtos com `qt_est_ger > 0` na filial 1, e o disponível do produto 3 igual à tela do WinThor.
-5. Pedir ao DBA/TOTVS para conferir a sessão `MODULE = 'WMS-KEM-SYNC'` se quiserem.
-6. Só depois de aprovado: `migrate` no Turso e apontar `TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN` com `SYNC_PERMITIR_REMOTO=1`.
+4. `npm run sync:once`, conferir `npm run status`: esperado 1094 produtos, 697 com `qt_est_ger > 0` na filial 1 (10/12/2026), e o disponível do produto 3 igual à tela do WinThor.
+5. **Conferir contra a D860** (antes de o WMS trocar o CSV pelo espelho): exportar a D860 completa (sem filtro), rodar `npm run sync:once` logo em seguida e `npm run comparar:d860 -- caminho/arquivo.csv`. Compara nome, EAN, qt/cx, filial, saldo e unidade, produto a produto. Esperado: 0 diferenças (saldo diferente pode ser só o tempo entre o export e o ciclo).
+6. Pedir ao DBA/TOTVS para conferir a sessão `MODULE = 'WMS-KEM-SYNC'` se quiserem.
+7. Só depois de aprovado: `migrate` no Turso e apontar `TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN` com `SYNC_PERMITIR_REMOTO=1`.
 
 ### Instalar na máquina da Kem / VPS (Fase 6)
 

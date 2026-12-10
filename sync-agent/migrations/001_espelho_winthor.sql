@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS winthor_produtos (
   peso_liq REAL,
   peso_bruto REAL,
   codauxiliar TEXT,                      -- EAN (atributo, nao chave)
+  codfornec TEXT,                        -- fornecedor (filtro da importacao, igual D860)
   ativo INTEGER NOT NULL DEFAULT 1,      -- 0 se DTEXCLUSAO preenchida
   dt_cadastro TEXT,
   dt_exclusao TEXT,
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS winthor_produtos (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_winthor_produtos_codprod ON winthor_produtos(codprod);
 CREATE INDEX IF NOT EXISTS idx_winthor_produtos_codauxiliar ON winthor_produtos(codauxiliar);
+CREATE INDEX IF NOT EXISTS idx_winthor_produtos_codfornec ON winthor_produtos(codfornec);
 
 -- Estoque do WinThor por filial (PCEST). qt_est_ger (QTESTGER, gerencial) e a referencia do
 -- WMS; qt_est (QTEST, contabil) fica so pra consulta. qt_disponivel_calc e calculado pelo

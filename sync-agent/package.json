@@ -10,6 +10,7 @@
     "sync:loop": "tsx src/index.ts loop",
     "status": "tsx src/index.ts status",
     "testar:conexao": "tsx src/index.ts testar-conexao",
+    "comparar:d860": "tsx src/index.ts comparar-d860",
     "test": "tsx scripts/testar-sync.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },

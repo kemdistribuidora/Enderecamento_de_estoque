@@ -9,6 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createClient } from '@libsql/client';
+import { compararD860, decodificarCsv, lerCsvD860, lerEspelhoD860 } from '../src/comparar-d860';
 import { carregarConfig, dentroDoHorario, intervaloDoCicloSeg, validarDestino, type Config } from '../src/config';
 import { aplicarMigracoes } from '../src/destino/migracoes';
 import { Destino, exigirTabelaDoAgente, type Checkpoint } from '../src/destino/turso';
@@ -327,6 +328,38 @@ async function main(): Promise<void> {
   checar(fs.readFileSync(arqLock, 'utf-8') === String(process.pid), 'lock orfao (processo morto) e tomado');
   lock.liberar();
   checar(!fs.existsSync(arqLock), 'liberar remove o arquivo');
+
+  // ---------------------------------------------------------------------------------------
+  console.log('\n14. Comparar espelho x CSV da D860');
+  const dc = await novoDestino('d860', false);
+  await rodar(dc, mock(dadosFrescos()), DIA1_16H);
+  const espelhoD860 = await lerEspelhoD860(dc.db, '1');
+  checar(espelhoD860.size === 10, 'espelho no formato D860: todos os produtos (LEFT JOIN estoque)');
+  const csvTexto = [
+    '3;QUEIJO MUSSARELA FATIADO KG;7890000000031;2;1;3;278.1417;KG',
+    '5;REQUEIJÃO CREMOSO 1,5KG;7890000000055;8;1;5;40;UN',
+    '8;OLEO DE SOJA BALDE 15,8L;;1;1;8;25;BD', // sem EAN: '' no CSV, NULL no espelho
+    '4156;BATATA PALITO 2,5 KG;7890000041560;6;1;4156;299;UN', // saldo diferente
+    '1714;BACON CUBOS 1 KG;7890000017145;12;1;1714;60', // CSV antigo, sem unidade
+    '77777;PRODUTO SO NO CSV;;;;;',
+    'linha;quebrada',
+  ].join('\r\n');
+  const { linhas: csvD860, invalidas } = lerCsvD860(csvTexto);
+  const cmp = compararD860(csvD860, espelhoD860);
+  checar(invalidas.length === 1, 'linha quebrada do CSV apontada');
+  checar(cmp.iguais === 4, `4 produtos iguais (3, 5 com acento corrigido, 8 sem EAN, 1714 sem unidade) (${cmp.iguais})`);
+  checar(cmp.diferencas.length === 1 && cmp.diferencas[0].codigo === '4156' && cmp.diferencas[0].campo === 'saldo', 'unica diferenca: saldo do 4156');
+  checar(cmp.so_no_csv.join() === '77777' && cmp.so_no_espelho === 5, 'produto so no CSV apontado; so no espelho contado (CSV filtrado)');
+  checar(decodificarCsv(Uint8Array.from([0x41, 0xc7, 0xc3, 0x4f])) === 'AÇÃO', 'CSV em Windows-1252 decodificado');
+  await dc.verificarOrigem('mock');
+  let misturou = true;
+  try {
+    await dc.verificarOrigem('oracle');
+  } catch {
+    misturou = false;
+  }
+  checar(!misturou, 'banco com dados de mock recusa SYNC_MODE=oracle (nao mistura origem)');
+  dc.fechar();
 
   console.log(`\n${ok} ok, ${falhas} falha(s)`);
   if (falhas > 0) process.exitCode = 1;

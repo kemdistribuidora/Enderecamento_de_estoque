@@ -67,6 +67,19 @@ export class Destino {
     if (rs.rows.length === 0) throw new Error('tabelas do espelho nao existem neste destino: rode "npm run migrate" antes');
   }
 
+  // Trava: banco que ja recebeu dado de uma origem (mock/oracle) nao recebe da outra. Sem
+  // isso, trocar SYNC_MODE de mock pra oracle seguiria o checkpoint do mock (incremental em
+  // vez de carga completa) e misturaria produto ficticio com real.
+  async verificarOrigem(origem: 'mock' | 'oracle'): Promise<void> {
+    const rs = await this.db.execute({ sql: `SELECT DISTINCT origem FROM sync_execucoes WHERE origem <> ?`, args: [origem] });
+    if (rs.rows.length > 0) {
+      throw new Error(
+        `este banco ja tem dados de origem "${String(rs.rows[0].origem)}" e SYNC_MODE=${origem}. ` +
+          'Use outro destino (TURSO_DATABASE_URL=file:...) ou apague o arquivo local e rode "npm run migrate".',
+      );
+    }
+  }
+
   async hashes(tabela: string, chaves: string[]): Promise<Map<string, string>> {
     exigirTabelaDoAgente(tabela);
     const mapa = new Map<string, string>();
