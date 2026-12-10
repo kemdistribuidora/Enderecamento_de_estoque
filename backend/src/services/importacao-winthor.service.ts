@@ -12,9 +12,13 @@
 // Arquivo pode ser PARCIAL (filtrado por produto/fornecedor): produto fora do arquivo nao
 // e tocado. Fluxo em 2 passos: previa (nao grava) -> confirmar (grava tudo numa transacao).
 // Usado pela rota de upload (routes/importacao.routes.ts) e pelo CLI (scripts/import-winthor.ts).
+// A mesma reconciliacao serve o espelho do WinThor (winthor-espelho.service.ts): a fonte muda
+// (CSV ou tabelas winthor_*), a regra nao. Janela sem baixa automatica (config da integracao,
+// so com WINTHOR_INTEGRACAO_ATIVA=true) vale pras duas fontes.
 import { InStatement } from '@libsql/client';
 import { db } from '../db/client';
 import { arredondarQtd } from '../utils/quantidade';
+import { motivoSemBaixaAutomatica } from './config-winthor.service';
 
 // sem cabecalho, separador ';': codigo;nome;codigo_barras;qt_por_cx;filial;codigo;saldo[;unidade]
 // (query do Winthor faz LEFT JOIN produto+saldo: filial/codigo/saldo vazios = sem saldo
@@ -87,9 +91,16 @@ export interface PreviaImportacao {
   bloqueadas: LinhaBloqueada[];
   avisos: string[];
   totais: TotaisReconciliacao;
+  // preenchido = baixa automatica da sobra desligada nesta importacao (ex: depois das 17:30 o
+  // saldo do WinThor ja desconta carga faturada que ainda esta fisicamente no armazem)
+  baixa_automatica_suspensa: string | null;
 }
 
-interface ProdutoArquivo {
+export interface OpcoesReconciliacao {
+  semBaixaAutomatica: string | null; // motivo; null = baixa automatica normal
+}
+
+export interface ProdutoArquivo {
   linha: number;
   conteudo: string;
   codigo: string;
@@ -101,7 +112,7 @@ interface ProdutoArquivo {
   saldo: number;
 }
 
-interface ArquivoParseado {
+export interface ArquivoParseado {
   produtos: ProdutoArquivo[];
   bloqueadas: LinhaBloqueada[];
   avisos: string[];
@@ -208,9 +219,7 @@ interface Reconciliacao {
   produtos: ProdutoArquivo[];
 }
 
-async function reconciliar(conteudo: string): Promise<Reconciliacao> {
-  const parse = parsearArquivoWinthor(conteudo);
-
+async function reconciliar(parse: ArquivoParseado, opcoes: OpcoesReconciliacao): Promise<Reconciliacao> {
   // Carrega tudo de uma vez (3 queries) em vez de 3 por produto: arquivo tem milhares de
   // linhas e o banco pode ser o Turso remoto.
   const [produtosRs, saldoRs, posicionadoRs] = await Promise.all([
@@ -279,7 +288,7 @@ async function reconciliar(conteudo: string): Promise<Reconciliacao> {
   const itensSobra = itens.filter((i) => i.status === 'sobra');
   await preencherPosicoesSobra(itensSobra);
   for (const item of itensSobra) {
-    item.baixa_automatica = item.posicoes.length === 1 && item.saldo_novo >= 0;
+    item.baixa_automatica = !opcoes.semBaixaAutomatica && item.posicoes.length === 1 && item.saldo_novo >= 0;
   }
 
   itens.sort((a, b) => ORDEM_STATUS[a.status] - ORDEM_STATUS[b.status] || a.nome.localeCompare(b.nome));
@@ -300,7 +309,10 @@ async function reconciliar(conteudo: string): Promise<Reconciliacao> {
     novo: contar('novo'),
   };
 
-  return { previa: { itens, bloqueadas: parse.bloqueadas, avisos: parse.avisos, totais }, produtos: parse.produtos };
+  return {
+    previa: { itens, bloqueadas: parse.bloqueadas, avisos: parse.avisos, totais, baixa_automatica_suspensa: opcoes.semBaixaAutomatica },
+    produtos: parse.produtos,
+  };
 }
 
 async function preencherPosicoesSobra(itensSobra: ItemReconciliacao[]): Promise<void> {
@@ -330,19 +342,35 @@ async function preencherPosicoesSobra(itensSobra: ItemReconciliacao[]): Promise<
   }
 }
 
+async function opcoesPadrao(): Promise<OpcoesReconciliacao> {
+  return { semBaixaAutomatica: await motivoSemBaixaAutomatica() };
+}
+
 // Passo 1: so calcula, nao grava nada.
 export async function previaImportacao(conteudo: string): Promise<PreviaImportacao> {
-  return (await reconciliar(conteudo)).previa;
+  return previaDeProdutos(parsearArquivoWinthor(conteudo), await opcoesPadrao());
+}
+
+export async function previaDeProdutos(parse: ArquivoParseado, opcoes: OpcoesReconciliacao): Promise<PreviaImportacao> {
+  return (await reconciliar(parse, opcoes)).previa;
+}
+
+export async function confirmarImportacao(
+  conteudo: string,
+  nomeArquivo: string | null
+): Promise<{ importacao_id: number; previa: PreviaImportacao }> {
+  return confirmarDeProdutos(parsearArquivoWinthor(conteudo), nomeArquivo, await opcoesPadrao());
 }
 
 // Passo 2: recalcula no servidor (nao confia na previa que a tela guardou -- estoque pode ter
 // mudado entre os dois cliques) e grava cadastro + saldo + historico num unico db.batch:
 // ou entra o arquivo inteiro, ou nada. Linhas bloqueadas ficam de fora (aparecem na previa).
-export async function confirmarImportacao(
-  conteudo: string,
-  nomeArquivo: string | null
+export async function confirmarDeProdutos(
+  parse: ArquivoParseado,
+  nomeArquivo: string | null,
+  opcoes: OpcoesReconciliacao
 ): Promise<{ importacao_id: number; previa: PreviaImportacao }> {
-  const { previa, produtos } = await reconciliar(conteudo);
+  const { previa, produtos } = await reconciliar(parse, opcoes);
   if (produtos.length === 0) {
     throw new ErroImportacao('Nenhuma linha valida no arquivo, nada foi gravado.');
   }

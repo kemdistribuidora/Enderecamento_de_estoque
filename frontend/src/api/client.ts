@@ -229,6 +229,8 @@ export interface PreviaImportacao {
   bloqueadas: LinhaBloqueada[];
   avisos: string[];
   totais: TotaisReconciliacao;
+  // preenchido = baixa automatica da sobra desligada nesta importacao (janela da integracao WinThor)
+  baixa_automatica_suspensa?: string | null;
 }
 
 export interface ImportacaoResumo {
@@ -290,6 +292,73 @@ export function buscarHistoricoImportacoes(): Promise<ImportacaoResumo[]> {
 
 export function buscarItensImportacao(importacaoId: number): Promise<ItemHistoricoImportacao[]> {
   return requisicao(`${BASE_URL}/importacao/winthor/historico/${importacaoId}`).then((r) => handleJson(r));
+}
+
+// Espelho do WinThor (sync-agent) no lugar do CSV: espelha backend/src/services/winthor-espelho.service.ts
+// e config-winthor.service.ts. Desligado no backend por WINTHOR_INTEGRACAO_ATIVA (status { ativa: false }).
+export interface StatusEspelhoWinthor {
+  utilizavel: boolean;
+  motivo: string | null;
+  aviso: string | null;
+  estoque_sincronizado_em: string | null;
+  produtos_sincronizado_em: string | null;
+  idade_minutos: number | null;
+  limite_minutos: number;
+}
+
+export interface ConfigIntegracaoWinthor {
+  horarios_automaticos: string[];
+  sem_baixa_inicio: string;
+  sem_baixa_fim: string;
+  ultimo_slot_automatico: string | null;
+  ultimo_resultado_automatico: string | null;
+  atualizado_em: string | null;
+}
+
+export interface StatusIntegracaoWinthor {
+  ativa: boolean;
+  espelho?: StatusEspelhoWinthor;
+  config?: ConfigIntegracaoWinthor;
+}
+
+export interface FiltrosWinthor {
+  codprod?: string | null;
+  codfornec?: string | null;
+}
+
+export interface PreviaEspelhoWinthor extends PreviaImportacao {
+  espelho: StatusEspelhoWinthor;
+  filtros: FiltrosWinthor;
+}
+
+export function buscarStatusIntegracaoWinthor(): Promise<StatusIntegracaoWinthor> {
+  return requisicao(`${BASE_URL}/importacao/winthor/espelho/status`).then((r) => handleJson(r));
+}
+
+export function previaEspelhoWinthor(filtros: FiltrosWinthor): Promise<PreviaEspelhoWinthor> {
+  return requisicao(`${BASE_URL}/importacao/winthor/espelho/previa`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(filtros),
+  }).then((r) => handleJson(r));
+}
+
+export function confirmarEspelhoWinthor(filtros: FiltrosWinthor): Promise<{ importacao_id: number; previa: PreviaEspelhoWinthor }> {
+  return requisicao(`${BASE_URL}/importacao/winthor/espelho/confirmar`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(filtros),
+  }).then((r) => handleJson(r));
+}
+
+export function salvarConfigIntegracaoWinthor(
+  config: Pick<ConfigIntegracaoWinthor, 'horarios_automaticos' | 'sem_baixa_inicio' | 'sem_baixa_fim'>
+): Promise<ConfigIntegracaoWinthor> {
+  return requisicao(`${BASE_URL}/importacao/winthor/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  }).then((r) => handleJson(r));
 }
 
 export interface PendenciaPosicionamento {

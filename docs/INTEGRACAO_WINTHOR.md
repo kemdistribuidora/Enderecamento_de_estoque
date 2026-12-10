@@ -560,6 +560,11 @@ sync-agent/
 - Etapas `produtos` e `estoque` (mock → Oracle).
 - ✅ Critério: espelho da filial 1 com ~694 produtos com estoque; disponível calculado igual ao exemplo (produto 3 = 255,0427).
 
+**Fase 1.5: WMS lê o espelho no lugar do CSV da D860** (prioridade do Lucas: automatizar o que já se usa hoje)
+- Passo 1 ✅: `npm run comparar:d860` (espelho = D860, ver 9.1).
+- Passo 2 ✅ (código, atrás de `WINTHOR_INTEGRACAO_ATIVA`): tela de importação com "Atualizar do WinThor" (filtro opcional por fornecedor e/ou produto, prévia e confirmar iguais ao CSV), horários automáticos configuráveis no app e janela sem baixa automática da sobra (padrão 17:30 às 07:00, vale também pro CSV). Espelho com mais de 15 min sem sincronizar ou com erro é recusado (usar o CSV). Backend: `services/winthor-espelho.service.ts`, `config-winthor.service.ts` (tabela `config_integracao_winthor`, criada só com a flag ligada), `agendador-winthor.ts`.
+- Pra ligar em produção (cada item com aprovação): migration 001 no Turso, agente gravando no Turso (`SYNC_PERMITIR_REMOTO=1`, `sync:loop` no PC), push (Render + Vercel), `WINTHOR_INTEGRACAO_ATIVA=true` no Render.
+
 **Fase 2 — Cargas, pedidos e itens**
 - Etapa `cargas` com assinatura, pedidos e itens; classificação de carga; ondas.
 - ✅ Critério: carga 7824 reproduz a lista da seção 6.6 (48 produtos, 26 cx + 2 un na batata 4156 etc.).

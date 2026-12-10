@@ -9,6 +9,8 @@ import path from 'path';
 const arquivoDb = path.join(os.tmpdir(), `teste-reconciliacao-${Date.now()}.sqlite`);
 process.env.TURSO_DATABASE_URL = `file:${arquivoDb}`;
 delete process.env.TURSO_AUTH_TOKEN;
+// comeca com a integracao WinThor desligada (como em producao hoje); liga no bloco do espelho
+process.env.WINTHOR_INTEGRACAO_ATIVA = 'false';
 
 let falhas = 0;
 function verificar(condicao: boolean, descricao: string) {
@@ -209,6 +211,194 @@ async function main() {
   verificar(item(previa3, 'A').status === 'sem_mudanca' && item(previa3, 'K').status === 'sem_mudanca', 'reimportar e idempotente');
   verificar(item(previa3, 'D').status === 'sobra', 'sobra continua ate alguem baixar a posicao');
   verificar(item(previa3, 'L').status === 'sem_mudanca' && item(previa3, 'M').status === 'sem_mudanca', 'L e M sem sobra depois da baixa automatica');
+
+  // -------------------------------------------------------------------------------------------
+  console.log('integracao WinThor desligada: nada muda');
+  const cfgSvc = await import('../services/config-winthor.service');
+  const espelhoSvc = await import('../services/winthor-espelho.service');
+  const agendador = await import('../services/agendador-winthor');
+  const horario = await import('../utils/horario');
+  const tabelaExiste = async (nome: string) =>
+    (await db.execute({ sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, args: [nome] })).rows.length > 0;
+  verificar((await cfgSvc.motivoSemBaixaAutomatica(new Date('2026-12-10T18:00:00-03:00'))) === null, 'flag desligada: baixa automatica normal mesmo as 18:00');
+  verificar(!(await tabelaExiste('config_integracao_winthor')), 'flag desligada: tabela de config nao e criada');
+  verificar(previa3.baixa_automatica_suspensa === null, 'previa do CSV sem suspensao com flag desligada');
+
+  console.log('horario de Brasilia (servidor em UTC)');
+  const utc2130 = new Date('2026-12-10T21:30:00Z'); // 18:30 em Brasilia
+  verificar(horario.horaBrasilia(utc2130) === '18:30' && horario.diaBrasilia(utc2130) === '2026-12-10', '21:30 UTC = 18:30 Brasilia');
+  verificar(horario.diaBrasilia(new Date('2026-12-11T02:00:00Z')) === '2026-12-10', '02:00 UTC ainda e o dia anterior em Brasilia');
+  const naJanela = (h: string) => horario.dentroDaJanela('17:30', '07:00', new Date(`2026-12-10T${h}:00-03:00`));
+  verificar(naJanela('17:30') && naJanela('23:59') && naJanela('00:00') && naJanela('06:59'), 'janela 17:30-07:00 atravessa meia-noite');
+  verificar(!naJanela('07:00') && !naJanela('12:00') && !naJanela('17:29'), 'fora da janela de dia');
+  verificar(horario.dentroDaJanela('08:00', '12:00', new Date('2026-12-10T09:00:00-03:00')), 'janela no mesmo dia');
+
+  console.log('integracao ligada: config');
+  process.env.WINTHOR_INTEGRACAO_ATIVA = 'true';
+  const cfg0 = await cfgSvc.lerConfigWinthor();
+  verificar(cfg0.horarios_automaticos.length === 0 && cfg0.sem_baixa_inicio === '17:30' && cfg0.sem_baixa_fim === '07:00', 'padrao: sem horario automatico, janela 17:30-07:00');
+  const cfg1 = await cfgSvc.salvarConfigWinthor({ horarios_automaticos: ['12:00', '07:30', '12:00'] });
+  verificar(cfg1.horarios_automaticos.join(',') === '07:30,12:00', 'horarios ordenados e sem repetir');
+  let erroCfg = '';
+  try {
+    await cfgSvc.salvarConfigWinthor({ horarios_automaticos: ['7:30'] });
+  } catch (e: any) {
+    erroCfg = e instanceof cfgSvc.ErroConfigWinthor ? e.message : 'outro erro';
+  }
+  verificar(erroCfg.includes('HH:MM'), 'hora fora do formato HH:MM recusada');
+  verificar((await cfgSvc.lerConfigWinthor()).horarios_automaticos.join(',') === '07:30,12:00', 'config invalida nao grava nada');
+  verificar((await cfgSvc.motivoSemBaixaAutomatica(new Date('2026-12-10T18:00:00-03:00'))) !== null, '18:00 dentro da janela: baixa suspensa');
+  verificar((await cfgSvc.motivoSemBaixaAutomatica(new Date('2026-12-10T10:00:00-03:00'))) === null, '10:00 fora da janela: baixa normal');
+
+  console.log('janela sem baixa vale pro CSV');
+  const agoraReal = new Date();
+  await cfgSvc.salvarConfigWinthor({
+    sem_baixa_inicio: horario.horaBrasilia(agoraReal),
+    sem_baixa_fim: horario.horaBrasilia(new Date(agoraReal.getTime() + 2 * 3_600_000)),
+  });
+  await ocupar('E', 'ESP-12', 10, '2027-01-01'); // E tem saldo 7: sobra 3 numa posicao so
+  const previaCsvJanela = await svc.previaImportacao('E;PRODUTO E NOVO;666;;1;E;7');
+  verificar(item(previaCsvJanela, 'E').status === 'sobra' && !item(previaCsvJanela, 'E').baixa_automatica, 'CSV na janela: sobra so alerta');
+  verificar(!!previaCsvJanela.baixa_automatica_suspensa && previaCsvJanela.totais.sobra_automatica === 0, 'previa do CSV avisa a suspensao');
+  await svc.confirmarImportacao('E;PRODUTO E NOVO;666;;1;E;7', 'janela.csv');
+  verificar((await posicaoDe('E')) === 'ESP-12=10', 'CSV confirmado na janela nao baixa a posicao');
+  await cfgSvc.salvarConfigWinthor({ sem_baixa_inicio: '17:30', sem_baixa_fim: '07:00' });
+
+  console.log('espelho: tabelas ausentes / sem carga');
+  const t18 = new Date('2026-12-10T18:00:00-03:00');
+  const st0 = await espelhoSvc.statusEspelho(t18);
+  verificar(!st0.utilizavel && (st0.motivo ?? '').includes('nao existe'), 'sem as tabelas winthor_*: recusa com motivo');
+  const migration = fs.readFileSync(path.join(__dirname, '../../../sync-agent/migrations/001_espelho_winthor.sql'), 'utf8');
+  await db.executeMultiple(migration);
+  const st1 = await espelhoSvc.statusEspelho(t18);
+  verificar(!st1.utilizavel && (st1.motivo ?? '').includes('primeira carga'), 'tabelas vazias: recusa (agente nunca rodou)');
+
+  // espelho: 9001/9002 fornecedor 10, 9003/9004/9005 fornecedor 20
+  const sinc = '2026-12-10T17:55:00-03:00';
+  const wp = (codprod: string, descricao: string, ean: string | null, qtunitcx: number | null, unidade: string, codfornec: string) =>
+    db.execute({
+      sql: `INSERT INTO winthor_produtos (chave, codprod, descricao, unidade, qtunitcx, codauxiliar, codfornec, hash, sincronizado_em)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'h', ?)`,
+      args: [codprod, codprod, descricao, unidade, qtunitcx, ean, codfornec, sinc],
+    });
+  const we = (codprod: string, saldo: number) =>
+    db.execute({
+      sql: `INSERT INTO winthor_estoque (chave, codfilial, codprod, qt_est_ger, hash, sincronizado_em) VALUES (?, '1', ?, ?, 'h', ?)
+            ON CONFLICT(chave) DO UPDATE SET qt_est_ger = excluded.qt_est_ger`,
+      args: [`1|${codprod}`, codprod, saldo, sinc],
+    });
+  await wp('9001', 'PRODUTO ESPELHO 1', '7890000090011', 12, 'cx', '10');
+  await wp('9002', 'PRODUTO ESPELHO 2 KG', null, 18, 'KG', '10');
+  await wp('9003', 'PRODUTO ESPELHO 3', '7890000090033', 6, 'UN', '20');
+  await wp('9004', 'PRODUTO SEM PCEST', '7890000090044', 1, 'UN', '20');
+  await wp('9005', 'QT CX ZERO', '7890000090055', 0, 'UN', '20');
+  await we('9001', 50);
+  await we('9002', 12.345);
+  await we('9003', -2);
+  await we('9005', 1);
+  // filial 2 nao entra (D860 e so filial 1)
+  await db.execute(`INSERT INTO winthor_estoque (chave, codfilial, codprod, qt_est_ger, hash, sincronizado_em) VALUES ('2|9004', '2', '9004', 999, 'h', '${sinc}')`);
+  const checkpoint = (fonte: string, ok: string, status = 'ok') =>
+    db.execute({
+      sql: `INSERT INTO sync_checkpoints (fonte, ultima_execucao_ok, status, atualizado_em) VALUES (?, ?, ?, ?)
+            ON CONFLICT(fonte) DO UPDATE SET ultima_execucao_ok = excluded.ultima_execucao_ok, status = excluded.status`,
+      args: [fonte, ok, status, ok],
+    });
+  await checkpoint('estoque', sinc);
+  await checkpoint('produtos', '2026-12-10T17:10:00-03:00');
+
+  console.log('espelho: status e idade');
+  const st2 = await espelhoSvc.statusEspelho(t18);
+  verificar(st2.utilizavel && st2.idade_minutos === 5 && st2.aviso === null, 'sincronizado ha 5 min: utilizavel');
+  verificar(!(await espelhoSvc.statusEspelho(new Date('2026-12-10T18:11:00-03:00'))).utilizavel, '16 min sem sincronizar: recusa');
+  await checkpoint('estoque', sinc, 'erro');
+  verificar(((await espelhoSvc.statusEspelho(t18)).motivo ?? '').includes('erro'), 'ultima execucao com erro: recusa');
+  await checkpoint('estoque', sinc);
+  await checkpoint('produtos', '2026-12-10T13:00:00-03:00');
+  const st3 = await espelhoSvc.statusEspelho(t18);
+  verificar(st3.utilizavel && !!st3.aviso, 'produtos atrasado (5h): usa, com aviso');
+  await checkpoint('produtos', '2026-12-10T17:10:00-03:00');
+
+  console.log('espelho: mesma consulta da D860');
+  const tudo = await espelhoSvc.produtosDoEspelho({});
+  const ep = new Map(tudo.produtos.map((p) => [p.codigo, p]));
+  verificar(tudo.linhasLidas === 5 && tudo.produtos.length === 4, '5 produtos lidos, 4 validos');
+  verificar(tudo.bloqueadas.length === 1 && tudo.bloqueadas[0].conteudo.startsWith('9005;') && tudo.bloqueadas[0].motivo.includes('qt_por_cx'), '9005 qt_por_cx 0 bloqueado (igual CSV)');
+  verificar(ep.get('9002')?.codigo_barras === '' && ep.get('9002')?.saldo === 12.345, 'EAN nulo vira vazio, saldo fracionado');
+  verificar(ep.get('9001')?.unidade === 'CX' && ep.get('9001')?.qt_por_cx === 12 && ep.get('9001')?.filial === '1', 'unidade maiuscula, qt_por_cx, filial 1');
+  verificar(ep.get('9004')?.saldo === 0 && ep.get('9004')?.filial === null, 'sem PCEST na filial 1: saldo 0 (filial 2 ignorada)');
+  verificar(tudo.avisos.some((a) => a.includes('9003') && a.includes('negativo')), 'aviso de saldo negativo');
+
+  console.log('espelho: filtros produto e fornecedor');
+  const f10 = await espelhoSvc.produtosDoEspelho(espelhoSvc.normalizarFiltros({ codfornec: '10' }));
+  verificar(f10.produtos.map((p) => p.codigo).join(',') === '9001,9002', 'fornecedor 10: 9001 e 9002');
+  const f3 = await espelhoSvc.produtosDoEspelho(espelhoSvc.normalizarFiltros({ codprod: ' 0009003 ' }));
+  verificar(f3.produtos.map((p) => p.codigo).join(',') === '9003', 'produto 0009003 (espaco e zero a esquerda) acha 9003');
+  const fAmbos = await espelhoSvc.produtosDoEspelho(espelhoSvc.normalizarFiltros({ codprod: '9003', codfornec: '10' }));
+  verificar(fAmbos.linhasLidas === 0, 'produto + fornecedor que nao batem: nada');
+  const erroDe = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+      return '';
+    } catch (e: any) {
+      return e instanceof espelhoSvc.ErroEspelho ? e.message : `OUTRO: ${e?.message}`;
+    }
+  };
+  verificar((await erroDe(async () => espelhoSvc.normalizarFiltros({ codfornec: '10;DROP' }))).includes('invalido'), 'fornecedor nao numerico recusado');
+  verificar((await erroDe(() => espelhoSvc.previaDoEspelho({ codprod: '99999' }, t18))).includes('Nenhum produto 99999'), 'produto inexistente: erro claro');
+  verificar((await erroDe(() => espelhoSvc.previaDoEspelho({}, new Date('2026-12-10T19:00:00-03:00')))).includes('desatualizados'), 'previa com espelho velho recusa');
+
+  console.log('espelho: previa e confirmar');
+  const t10 = new Date('2026-12-10T10:00:00-03:00');
+  await checkpoint('estoque', '2026-12-10T09:58:00-03:00');
+  await checkpoint('produtos', '2026-12-10T09:30:00-03:00');
+  const pe1 = await espelhoSvc.previaDoEspelho({ codfornec: '10' }, t10);
+  verificar(pe1.totais.novo === 2 && pe1.espelho.idade_minutos === 2 && pe1.filtros.codfornec === '10', 'previa do fornecedor 10: 2 novos');
+  verificar((await saldoDe('9001')) === null, 'previa do espelho nao grava');
+  const c1 = await espelhoSvc.confirmarDoEspelho({ codfornec: '10' }, null, t10);
+  verificar((await saldoDe('9001')) === 50 && (await saldoDe('9002')) === 12.345 && (await saldoDe('9003')) === null, 'confirmar grava so o fornecedor 10');
+  verificar((await saldoDe('A')) === 130, 'produto fora do filtro intocado');
+  const hist1 = (await svc.listarImportacoes())[0];
+  verificar(hist1.id === c1.importacao_id && hist1.nome_arquivo === 'WinThor (dados de 09:58) fornecedor 10', `historico: "${hist1.nome_arquivo}"`);
+  const prod9002 = await db.execute(`SELECT codigo_barras, unidade, qt_por_cx FROM produtos WHERE codigo = '9002'`);
+  verificar((prod9002.rows[0] as any).codigo_barras === '' && (prod9002.rows[0] as any).unidade === 'KG', 'cadastro criado do espelho');
+
+  console.log('espelho: janela sem baixa automatica');
+  await ocupar('9001', 'ESP-13', 50, '2027-01-01');
+  await we('9001', 40); // saiu 10 no WinThor, posicao unica com 50 -> sobra 10
+  await checkpoint('estoque', '2026-12-10T17:58:00-03:00');
+  const pe18 = await espelhoSvc.previaDoEspelho({ codprod: '9001' }, t18);
+  verificar(item(pe18, '9001').sobra === 10 && !item(pe18, '9001').baixa_automatica && !!pe18.baixa_automatica_suspensa, '18:00: sobra so alerta, com motivo');
+  await espelhoSvc.confirmarDoEspelho({ codprod: '9001' }, null, t18);
+  verificar((await posicaoDe('9001')) === 'ESP-13=50', '18:00: confirmar nao baixa a posicao');
+  await checkpoint('estoque', '2026-12-11T07:58:00-03:00');
+  await checkpoint('produtos', '2026-12-11T07:30:00-03:00');
+  const t8 = new Date('2026-12-11T08:00:00-03:00');
+  const pe8 = await espelhoSvc.previaDoEspelho({ codprod: '9001' }, t8);
+  verificar(item(pe8, '9001').baixa_automatica && pe8.baixa_automatica_suspensa === null, '08:00 do dia seguinte: baixa automatica volta');
+  await espelhoSvc.confirmarDoEspelho({ codprod: '9001' }, null, t8);
+  verificar((await posicaoDe('9001')) === 'ESP-13=40', '08:00: posicao 50 -> 40');
+
+  console.log('agendador');
+  const pend = (horarios: string[], ultimo: string | null, hhmm: string) =>
+    agendador.horarioPendente({ horarios_automaticos: horarios, ultimo_slot_automatico: ultimo }, new Date(`2026-12-11T${hhmm}:00-03:00`));
+  verificar(pend(['07:30', '12:00'], null, '07:00') === null, '07:00: nenhum horario venceu');
+  verificar(pend(['07:30', '12:00'], null, '12:05') === '2026-12-11 12:00', 'Render acordou 12:05: roda so o 12:00 (1 vez)');
+  verificar(pend(['07:30', '12:00'], '2026-12-11 07:30', '09:00') === null, '07:30 ja feito: nada ate 12:00');
+  verificar(pend(['07:30', '12:00'], '2026-12-10 12:00', '07:30') === '2026-12-11 07:30', 'feito ontem nao conta hoje');
+  verificar(pend([], null, '12:00') === null, 'sem horario configurado: so manual');
+  verificar((await agendador.verificarAgendamento(new Date('2026-12-11T07:00:00-03:00'))) === null, 'tick antes do horario nao faz nada');
+  const r1 = await agendador.verificarAgendamento(new Date('2026-12-11T09:00:00-03:00'));
+  verificar((r1 ?? '').startsWith('erro 2026-12-11 07:30') && (r1 ?? '').includes('desatualizados'), 'espelho velho as 09:00: erro, horario nao marcado');
+  verificar((await cfgSvc.lerConfigWinthor()).ultimo_slot_automatico === null, 'horario continua pendente pra tentar de novo');
+  await checkpoint('estoque', '2026-12-11T08:59:00-03:00');
+  const r2 = await agendador.verificarAgendamento(new Date('2026-12-11T09:00:00-03:00'));
+  verificar((r2 ?? '').startsWith('ok 2026-12-11 07:30'), 'agente voltou: executa o 07:30 atrasado');
+  const hist2 = (await svc.listarImportacoes())[0];
+  verificar(hist2.nome_arquivo === 'WinThor automatico 07:30 (dados de 08:59)' && hist2.produtos_arquivo === 4, `historico automatico: "${hist2.nome_arquivo}", sem filtro`);
+  verificar((await agendador.verificarAgendamento(new Date('2026-12-11T09:01:00-03:00'))) === null, 'mesmo horario nao roda 2x');
+  verificar((await saldoDe('9003')) === -2 && (await saldoDe('9004')) === 0, 'automatico grava todos os produtos do espelho');
+
 
   db.close();
   try {

@@ -1,4 +1,13 @@
-import { routerAsync } from '../utils/http';
+import { ErroHttp, routerAsync } from '../utils/http';
+import { integracaoWinthorAtiva } from '../utils/flags';
+import { ErroConfigWinthor, lerConfigWinthor, salvarConfigWinthor } from '../services/config-winthor.service';
+import {
+  confirmarDoEspelho,
+  ErroEspelho,
+  normalizarFiltros,
+  previaDoEspelho,
+  statusEspelho,
+} from '../services/winthor-espelho.service';
 import {
   confirmarImportacao,
   ErroImportacao,
@@ -53,4 +62,54 @@ importacaoRouter.get('/winthor/historico', async (_req, res) => {
 // GET /api/importacao/winthor/historico/:id -> foto por produto daquele import
 importacaoRouter.get('/winthor/historico/:id', async (req, res) => {
   res.json(await itensImportacao(Number(req.params.id)));
+});
+
+// ---------------------------------------------------------------------------------------------
+// Espelho do WinThor (tabelas winthor_* do sync-agent) no lugar do CSV da D860. Tudo desligado
+// por WINTHOR_INTEGRACAO_ATIVA: status responde { ativa: false } (a tela esconde o botao) e o
+// resto responde 404, sem tocar no banco.
+
+function exigirIntegracao(): void {
+  if (!integracaoWinthorAtiva()) throw new ErroHttp(404, 'Integracao com o WinThor desligada');
+}
+
+async function comErroEspelho<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof ErroEspelho || e instanceof ErroImportacao || e instanceof ErroConfigWinthor) {
+      throw new ErroHttp(e instanceof ErroEspelho ? 409 : 400, e.message);
+    }
+    throw e;
+  }
+}
+
+// GET /api/importacao/winthor/espelho/status -> { ativa, espelho?, config? }
+importacaoRouter.get('/winthor/espelho/status', async (_req, res) => {
+  if (!integracaoWinthorAtiva()) return res.json({ ativa: false });
+  const [espelho, config] = await Promise.all([statusEspelho(), lerConfigWinthor()]);
+  res.json({ ativa: true, espelho, config });
+});
+
+// POST /api/importacao/winthor/espelho/previa { codprod?, codfornec? } -> igual previa do CSV, NAO grava
+importacaoRouter.post('/winthor/espelho/previa', async (req, res) => {
+  exigirIntegracao();
+  res.json(await comErroEspelho(() => previaDoEspelho(normalizarFiltros(req.body ?? {}))));
+});
+
+// POST /api/importacao/winthor/espelho/confirmar { codprod?, codfornec? } -> recalcula e grava
+importacaoRouter.post('/winthor/espelho/confirmar', async (req, res) => {
+  exigirIntegracao();
+  res.json(await comErroEspelho(() => confirmarDoEspelho(normalizarFiltros(req.body ?? {}))));
+});
+
+// GET/PUT /api/importacao/winthor/config { horarios_automaticos?, sem_baixa_inicio?, sem_baixa_fim? }
+importacaoRouter.get('/winthor/config', async (_req, res) => {
+  exigirIntegracao();
+  res.json(await lerConfigWinthor());
+});
+
+importacaoRouter.put('/winthor/config', async (req, res) => {
+  exigirIntegracao();
+  res.json(await comErroEspelho(() => salvarConfigWinthor(req.body ?? {})));
 });

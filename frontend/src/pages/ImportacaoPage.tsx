@@ -3,11 +3,18 @@ import { Link } from 'react-router-dom';
 import {
   buscarHistoricoImportacoes,
   buscarItensImportacao,
+  buscarStatusIntegracaoWinthor,
+  ConfigIntegracaoWinthor,
+  confirmarEspelhoWinthor,
   confirmarImportacaoWinthor,
+  FiltrosWinthor,
   ImportacaoResumo,
   PosicaoProduto,
   PreviaImportacao,
+  previaEspelhoWinthor,
   previaImportacaoWinthor,
+  salvarConfigIntegracaoWinthor,
+  StatusIntegracaoWinthor,
   StatusReconciliacao,
 } from '../api/client';
 import { formatarData, formatarDataHora } from '../utils/data';
@@ -76,6 +83,11 @@ export default function ImportacaoPage() {
   const [historico, setHistorico] = useState<ImportacaoResumo[]>([]);
   // muda a key do input file pra limpar o arquivo escolhido no Cancelar
   const [versaoInput, setVersaoInput] = useState(0);
+  // de onde veio a previa na tela: arquivo CSV ou espelho do WinThor (com os filtros usados)
+  const [fonte, setFonte] = useState<'csv' | 'winthor' | null>(null);
+  const [filtrosWinthor, setFiltrosWinthor] = useState<FiltrosWinthor>({});
+  // integracao WinThor: { ativa: false } (flag desligada no backend) esconde o painel
+  const [integracao, setIntegracao] = useState<StatusIntegracaoWinthor | null>(null);
 
   function carregarHistorico() {
     buscarHistoricoImportacoes()
@@ -83,7 +95,16 @@ export default function ImportacaoPage() {
       .catch(() => setHistorico([]));
   }
 
-  useEffect(carregarHistorico, []);
+  function carregarIntegracao() {
+    buscarStatusIntegracaoWinthor()
+      .then(setIntegracao)
+      .catch(() => setIntegracao(null));
+  }
+
+  useEffect(() => {
+    carregarHistorico();
+    carregarIntegracao();
+  }, []);
 
   function selecionarArquivo(novo: File | null) {
     setArquivo(novo);
@@ -91,6 +112,24 @@ export default function ImportacaoPage() {
     setConteudo('');
     setImportacaoGravadaId(null);
     setErro('');
+    setFonte(null);
+  }
+
+  async function handleAnalisarWinthor(filtros: FiltrosWinthor) {
+    selecionarArquivo(null);
+    setVersaoInput((v) => v + 1);
+    setProcessando(true);
+    try {
+      const resultado = await previaEspelhoWinthor(filtros);
+      setPrevia(resultado);
+      setFiltrosWinthor(resultado.filtros);
+      setFonte('winthor');
+    } catch (err: any) {
+      setErro(err.message ?? 'Erro ao ler o WinThor.');
+    } finally {
+      setProcessando(false);
+      carregarIntegracao();
+    }
   }
 
   async function handleAnalisar() {
@@ -103,6 +142,7 @@ export default function ImportacaoPage() {
       const texto = await lerArquivoTexto(arquivo);
       setPrevia(await previaImportacaoWinthor(texto));
       setConteudo(texto);
+      setFonte('csv');
     } catch (err: any) {
       setErro(err.message ?? 'Erro ao analisar arquivo.');
     } finally {
@@ -111,12 +151,15 @@ export default function ImportacaoPage() {
   }
 
   async function handleConfirmar() {
-    if (!arquivo || !conteudo) return;
+    if (fonte === 'csv' ? !arquivo || !conteudo : fonte !== 'winthor') return;
     setProcessando(true);
     setErro('');
     try {
       // servidor recalcula tudo na hora de gravar (estoque pode ter mudado desde a previa)
-      const resultado = await confirmarImportacaoWinthor(conteudo, arquivo.name);
+      const resultado =
+        fonte === 'winthor'
+          ? await confirmarEspelhoWinthor(filtrosWinthor)
+          : await confirmarImportacaoWinthor(conteudo, arquivo!.name);
       setPrevia(resultado.previa);
       setImportacaoGravadaId(resultado.importacao_id);
       carregarHistorico();
@@ -124,6 +167,7 @@ export default function ImportacaoPage() {
       setErro(err.message ?? 'Erro ao gravar importação.');
     } finally {
       setProcessando(false);
+      if (fonte === 'winthor') carregarIntegracao();
     }
   }
 
@@ -136,8 +180,20 @@ export default function ImportacaoPage() {
         </p>
       </div>
 
+      {integracao?.ativa && integracao.espelho && integracao.config && (
+        <PainelWinthor
+          espelho={integracao.espelho}
+          config={integracao.config}
+          processando={processando}
+          onAnalisar={handleAnalisarWinthor}
+          onConfigSalva={(config) => setIntegracao({ ...integracao, config })}
+        />
+      )}
+
       <div className="panel max-w-2xl p-5">
-        <h2 className="font-display text-lg font-bold text-steel-900">Produtos + saldo</h2>
+        <h2 className="font-display text-lg font-bold text-steel-900">
+          {integracao?.ativa ? 'Produtos + saldo por arquivo (D860)' : 'Produtos + saldo'}
+        </h2>
         <p className="mt-1 text-sm text-ink-600">
           Arquivo do D860: <code className="data-code">codigo;nome;codigo_barras;qt_por_cx;filial;codigo;saldo;unidade</code>. Pode ser
           parcial (filtrado por produto ou fornecedor): produto fora do arquivo não é alterado.
@@ -161,6 +217,7 @@ export default function ImportacaoPage() {
           gravadaId={importacaoGravadaId}
           processando={processando}
           onConfirmar={handleConfirmar}
+          origem={fonte === 'winthor' ? 'WinThor' : 'arquivo'}
           onCancelar={() => {
             selecionarArquivo(null);
             setVersaoInput((v) => v + 1);
@@ -177,12 +234,14 @@ function ResultadoReconciliacao({
   previa,
   gravadaId,
   processando,
+  origem,
   onConfirmar,
   onCancelar,
 }: {
   previa: PreviaImportacao;
   gravadaId: number | null;
   processando: boolean;
+  origem: 'WinThor' | 'arquivo';
   onConfirmar: () => void;
   onCancelar: () => void;
 }) {
@@ -217,11 +276,17 @@ function ResultadoReconciliacao({
 
       <div className="panel max-w-7xl p-5">
         <p className="text-sm text-ink-600">
-          {t.linhas_lidas} linha(s) lida(s) · <strong className="text-ink-900">{t.produtos_arquivo}</strong> produto(s) no arquivo
+          {t.linhas_lidas} linha(s) lida(s) · <strong className="text-ink-900">{t.produtos_arquivo}</strong> produto(s) no {origem}
           {t.produtos_novos > 0 && <> ({t.produtos_novos} novo(s) no cadastro)</>}
           {' · '}
-          {t.produtos_fora_arquivo} produto(s) do sistema não estavam no arquivo (não alterados)
+          {t.produtos_fora_arquivo} produto(s) do sistema não estavam no {origem} (não alterados)
         </p>
+
+        {previa.baixa_automatica_suspensa && (
+          <p className="mt-3 rounded-tag border border-signal-amber600/30 bg-signal-amber100 p-3 text-sm text-signal-amber600">
+            {previa.baixa_automatica_suspensa}
+          </p>
+        )}
 
         {t.sobra > 0 && (
           <div className="mt-3 rounded-tag border border-signal-red600/30 bg-signal-red100 p-3 text-sm text-signal-red600">
@@ -240,7 +305,9 @@ function ResultadoReconciliacao({
               {t.sobra - t.sobra_automatica > 0 && (
                 <>
                   {' '}
-                  Os outros {t.sobra - t.sobra_automatica} estão em mais de uma posição (ou com saldo negativo no Winthor): confira e
+                  {previa.baixa_automatica_suspensa
+                    ? 'Confira e'
+                    : `Os outros ${t.sobra - t.sobra_automatica} estão em mais de uma posição (ou com saldo negativo no Winthor): confira e`}
                   dê a baixa (total ou parcial) na quantidade da sobra. As posições aparecem da validade mais antiga para a mais nova.
                 </>
               )}
@@ -539,6 +606,126 @@ function HistoricoImportacoes({ historico }: { historico: ImportacaoResumo[] }) 
         </div>
       )}
     </div>
+  );
+}
+
+function PainelWinthor({
+  espelho,
+  config,
+  processando,
+  onAnalisar,
+  onConfigSalva,
+}: {
+  espelho: NonNullable<StatusIntegracaoWinthor['espelho']>;
+  config: ConfigIntegracaoWinthor;
+  processando: boolean;
+  onAnalisar: (filtros: FiltrosWinthor) => void;
+  onConfigSalva: (config: ConfigIntegracaoWinthor) => void;
+}) {
+  const [codfornec, setCodfornec] = useState('');
+  const [codprod, setCodprod] = useState('');
+
+  return (
+    <div className="panel max-w-2xl p-5">
+      <h2 className="font-display text-lg font-bold text-steel-900">Atualizar do WinThor</h2>
+      <p className="mt-1 text-sm text-ink-600">
+        Lê produtos e saldo direto do WinThor (mesma consulta da D860), sem gerar arquivo. Filtros vazios = todos os produtos.
+      </p>
+      {espelho.utilizavel ? (
+        <p className="mt-2 text-xs text-steel-400">
+          Dados do WinThor de {formatarDataHora(espelho.estoque_sincronizado_em)} (há {espelho.idade_minutos} min).
+        </p>
+      ) : (
+        <p className="mt-2 text-sm text-signal-red600">{espelho.motivo}</p>
+      )}
+      {espelho.aviso && <p className="mt-1 text-xs text-signal-amber600">{espelho.aviso}</p>}
+
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium text-ink-600">Fornecedor (código)</span>
+          <input className="input" inputMode="numeric" value={codfornec} onChange={(e) => setCodfornec(e.target.value)} placeholder="todos" />
+        </label>
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium text-ink-600">Produto (código)</span>
+          <input className="input" inputMode="numeric" value={codprod} onChange={(e) => setCodprod(e.target.value)} placeholder="todos" />
+        </label>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onAnalisar({ codfornec: codfornec.trim() || null, codprod: codprod.trim() || null })}
+        disabled={processando}
+        className="mt-3 btn-primary"
+      >
+        {processando ? 'Lendo WinThor...' : 'Analisar WinThor'}
+      </button>
+      <p className="mt-2 text-xs text-steel-400">Analisar não grava nada. Você confere a prévia e depois confirma.</p>
+
+      <ConfigWinthor key={config.atualizado_em ?? 'padrao'} config={config} onSalva={onConfigSalva} />
+    </div>
+  );
+}
+
+function ConfigWinthor({ config, onSalva }: { config: ConfigIntegracaoWinthor; onSalva: (c: ConfigIntegracaoWinthor) => void }) {
+  const [horarios, setHorarios] = useState(config.horarios_automaticos.join(', '));
+  const [inicio, setInicio] = useState(config.sem_baixa_inicio);
+  const [fim, setFim] = useState(config.sem_baixa_fim);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState('');
+
+  async function salvar() {
+    setSalvando(true);
+    setErro('');
+    try {
+      onSalva(
+        await salvarConfigIntegracaoWinthor({
+          horarios_automaticos: horarios.split(/[\s,;]+/).filter(Boolean),
+          sem_baixa_inicio: inicio,
+          sem_baixa_fim: fim,
+        })
+      );
+    } catch (err: any) {
+      setErro(err.message ?? 'Erro ao salvar.');
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  return (
+    <details className="mt-4 border-t border-steel-600/15 pt-3 text-sm">
+      <summary className="cursor-pointer font-medium text-steel-700">
+        Atualização automática:{' '}
+        {config.horarios_automaticos.length > 0 ? config.horarios_automaticos.join(', ') : 'desligada (só manual)'}
+      </summary>
+      <div className="mt-3 space-y-3">
+        <label className="block">
+          <span className="mb-1 block font-medium text-ink-600">Atualizar todos os produtos sozinho às</span>
+          <input className="input" value={horarios} onChange={(e) => setHorarios(e.target.value)} placeholder="ex: 07:30, 12:00 (vazio = só manual)" />
+          <span className="mt-1 block text-xs text-steel-400">
+            Só roda com o servidor acordado (seg a sáb, 8h às 20h): horário perdido roda quando ele acordar, no mesmo dia.
+          </span>
+        </label>
+        <div>
+          <span className="mb-1 block font-medium text-ink-600">Sem baixa automática da sobra entre</span>
+          <div className="flex items-center gap-2">
+            <input type="time" className="input max-w-[8rem]" value={inicio} onChange={(e) => setInicio(e.target.value)} />
+            <span className="text-ink-600">e</span>
+            <input type="time" className="input max-w-[8rem]" value={fim} onChange={(e) => setFim(e.target.value)} />
+          </div>
+          <span className="mt-1 block text-xs text-steel-400">
+            Depois do faturamento o saldo do WinThor já desconta carga que ainda está no armazém: nesse horário sobra fica só como
+            alerta (vale também para o arquivo).
+          </span>
+        </div>
+        {config.ultimo_resultado_automatico && (
+          <p className="text-xs text-steel-400">Última automática: {config.ultimo_resultado_automatico}</p>
+        )}
+        <button type="button" onClick={salvar} disabled={salvando} className="btn-secondary">
+          {salvando ? 'Salvando...' : 'Salvar'}
+        </button>
+        {erro && <p className="text-sm text-signal-red600">{erro}</p>}
+      </div>
+    </details>
   );
 }
 

@@ -9,6 +9,8 @@ import { movimentacoesRouter } from './routes/movimentacoes.routes';
 import { dashboardRouter } from './routes/dashboard.routes';
 import { etiquetasRouter } from './routes/etiquetas.routes';
 import { exigirPin, tratarErro } from './utils/http';
+import { integracaoWinthorAtiva } from './utils/flags';
+import { iniciarAgendadorWinthor } from './services/agendador-winthor';
 
 // Rede de seguranca: erro async fora de rota (ex: timer) so loga, nao derruba o processo.
 process.on('unhandledRejection', (motivo) => {
@@ -46,6 +48,9 @@ async function main() {
   app.listen(PORT, () => {
     console.log(`Backend rodando em http://localhost:${PORT}`);
   });
+
+  // integracao WinThor desligada por padrao (WINTHOR_INTEGRACAO_ATIVA): sem flag, nem timer existe
+  if (integracaoWinthorAtiva()) iniciarAgendadorWinthor();
 }
 
 main();
