@@ -116,35 +116,40 @@ Sinal de vida em `sync_agente` a cada 60 s: sem sinal há 3 min, a tela mostra "
 
 ### Instalar no servidor Linux da Kem
 
-Pré-requisitos (conferir antes):
+**Instalador automático (recomendado).** No PC de desenvolvimento (Git Bash), gere o pacote único:
 
 ```bash
-timeout 5 bash -c '</dev/tcp/201.157.221.84/1521' && echo ORACLE_OK   # porta da connect string
-curl -s -o /dev/null -w "%{http_code}
-" https://turso.tech               # saída HTTPS
-node -v                                                                  # 20 ou mais
-timedatectl | grep -i synchronized                                       # relógio certo
+bash sync-agent/deploy/empacotar.sh      # gera ../instalar-agente-winthor.sh (~80 KB, sem .env)
 ```
 
-Instalação (como root):
+Copie esse arquivo para o servidor (WinSCP, scp ou pendrive) e rode:
 
 ```bash
-useradd --system --home /opt/wms-sync-agent --shell /usr/sbin/nologin wms-agente
-mkdir -p /opt/wms-sync-agent
-# copiar a pasta sync-agent do repositório para /opt/wms-sync-agent (sem node_modules, sem dados/)
-cd /opt/wms-sync-agent && npm ci          # inclui tsx (roda o TypeScript direto)
-mkdir -p dados
-cp .env.example .env && nano .env      # preencher (ver abaixo)
-chown -R wms-agente:wms-agente /opt/wms-sync-agent && chmod 600 .env
-sudo -u wms-agente npm run testar:conexao   # 1 linha de cada consulta, não grava
+sudo bash instalar-agente-winthor.sh
+```
+
+Ele confere systemd e relógio, instala o Node.js 20 se faltar (pergunta antes), cria o usuário `wms-agente`, copia o agente para `/opt/wms-sync-agent`, roda `npm ci`, pergunta as credenciais (senha e token não aparecem na tela; gravadas em `.env` com permissão 600), mostra o IP público, testa a porta do Oracle, faz 1 leitura de cada consulta no WinThor, confere o Turso e liga o serviço `wms-sync-agent` (sobe sozinho com o servidor, horário de Brasília). Rodar de novo = atualizar (mantém o `.env` se você quiser). Lógica em `deploy/instalar.sh`.
+
+Testado em Linux (Ubuntu, Node 20): `npm ci`, tsx e conexão com o Oracle (10/12/2026).
+
+**Manual (se preferir):**
+
+```bash
+useradd --system --home-dir /opt/wms-sync-agent --no-create-home --shell /usr/sbin/nologin wms-agente
+mkdir -p /opt/wms-sync-agent/dados
+# copiar a pasta sync-agent do repositório para /opt/wms-sync-agent (sem node_modules, sem dados/, sem .env)
+chown -R wms-agente:wms-agente /opt/wms-sync-agent
+cd /opt/wms-sync-agent && runuser -u wms-agente -- env HOME=/opt/wms-sync-agent npm ci
+nano .env && chown wms-agente:wms-agente .env && chmod 600 .env     # preencher (ver abaixo)
+runuser -u wms-agente -- npm run testar:conexao                     # 1 linha de cada consulta, não grava
 cp deploy/wms-sync-agent.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now wms-sync-agent
-journalctl -u wms-sync-agent -f             # log
+journalctl -u wms-sync-agent -f                                      # log
 ```
 
 `.env` de produção: `SYNC_MODE=oracle`, `WINTHOR_DB_USER`, `WINTHOR_DB_PASSWORD`, `WINTHOR_DB_CONNECT_STRING`, `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` (mesmo banco do Render) e `SYNC_PERMITIR_REMOTO=1`. Credenciais só nesse arquivo, nunca no repositório.
 
-Atualizar o agente: copiar a pasta nova, `npm ci`, `systemctl restart wms-sync-agent` (pedido que estava executando vira erro e o operador clica de novo).
+O IP público do servidor tem que ser o liberado pela TOTVS (`curl ifconfig.me`). Se a busca começar a falhar com "nao conectou na fonte", o IP da Kem provavelmente mudou: pedir nova liberação à TOTVS.
 
 ## Economia (Turso free)
 

@@ -11,6 +11,9 @@ Type=simple
 User=wms-agente
 Group=wms-agente
 WorkingDirectory=/opt/wms-sync-agent
+# datas do agente (log, sinal, troca de dia da carga completa) em horario de Brasilia,
+# qualquer que seja o fuso do servidor
+Environment=TZ=America/Sao_Paulo
 # .env lido pelo proprio agente em /opt/wms-sync-agent/.env (dono wms-agente, chmod 600)
 ExecStart=/usr/bin/env node --import tsx src/index.ts sob-demanda
 Restart=always
