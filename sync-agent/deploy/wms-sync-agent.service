@@ -15,7 +15,9 @@ WorkingDirectory=/opt/wms-sync-agent
 # qualquer que seja o fuso do servidor
 Environment=TZ=America/Sao_Paulo
 # .env lido pelo proprio agente em /opt/wms-sync-agent/.env (dono wms-agente, chmod 600)
-ExecStart=/usr/bin/env node --import tsx src/index.ts sob-demanda
+# Node portatil instalado pelo deploy/instalar.sh (independe do Node do sistema)
+Environment=PATH=/opt/wms-sync-agent/node/bin:/usr/bin:/bin
+ExecStart=/opt/wms-sync-agent/node/bin/node --import tsx src/index.ts sob-demanda
 Restart=always
 RestartSec=10
 # SIGTERM: termina a busca em andamento e sai

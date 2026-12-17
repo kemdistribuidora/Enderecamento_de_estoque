@@ -128,9 +128,9 @@ Copie esse arquivo para o servidor (WinSCP, scp ou pendrive) e rode:
 sudo bash instalar-agente-winthor.sh
 ```
 
-Ele confere systemd e relógio, instala o Node.js 20 se faltar (pergunta antes), cria o usuário `wms-agente`, copia o agente para `/opt/wms-sync-agent`, roda `npm ci`, pergunta as credenciais (senha e token não aparecem na tela; gravadas em `.env` com permissão 600), mostra o IP público, testa a porta do Oracle, faz 1 leitura de cada consulta no WinThor, confere o Turso e liga o serviço `wms-sync-agent` (sobe sozinho com o servidor, horário de Brasília). Rodar de novo = atualizar (mantém o `.env` se você quiser). Lógica em `deploy/instalar.sh`.
+Ele confere systemd e o relógio (oferece ligar a sincronização automática se a hora estiver errada: buscas expiram com relógio fora), baixa um Node.js 20 portátil só do agente em `/opt/wms-sync-agent/node` (sem apt; em glibc antiga, como Ubuntu 18.04, usa o build do Node para glibc 2.17), cria o usuário `wms-agente`, copia o agente para `/opt/wms-sync-agent`, roda `npm ci`, pergunta as credenciais (senha e token não aparecem na tela; gravadas em `.env` com permissão 600), mostra o IP público, testa a porta do Oracle, faz 1 leitura de cada consulta no WinThor, confere o Turso e liga o serviço `wms-sync-agent` (sobe sozinho com o servidor, horário de Brasília). Rodar de novo = atualizar (mantém o `.env` se você quiser). Lógica em `deploy/instalar.sh`.
 
-Testado em Linux (Ubuntu, Node 20): `npm ci`, tsx e conexão com o Oracle (10/12/2026).
+Testado em Linux (Ubuntu, Node 20 oficial e build glibc 2.17): `npm ci`, tsx e conexão com o Oracle. Binários nativos do agente exigem no máximo glibc 2.18 (11/12/2026).
 
 **Manual (se preferir):**
 
