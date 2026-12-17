@@ -13,6 +13,7 @@ import DashboardPage from './pages/DashboardPage';
 import ContagemPage from './pages/ContagemPage';
 import EstoqueTotalPage from './pages/EstoqueTotalPage';
 import EstacaoImpressaoPage from './pages/EstacaoImpressaoPage';
+import EtiquetasQrPage from './pages/EtiquetasQrPage';
 
 export default function App() {
   const [collapsed, setCollapsed] = useState(false);
@@ -61,6 +62,7 @@ export default function App() {
             <Route path="/contagem" element={<ContagemPage />} />
             <Route path="/estoque-total" element={<EstoqueTotalPage />} />
             <Route path="/estacao-impressao" element={<EstacaoImpressaoPage />} />
+            <Route path="/etiquetas-qr" element={<EtiquetasQrPage />} />
           </Routes>
         </main>
       </div>

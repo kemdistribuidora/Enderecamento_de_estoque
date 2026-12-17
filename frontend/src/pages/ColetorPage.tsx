@@ -5,7 +5,6 @@ import {
   buscarEnderecoPorCodigo,
   buscarEtiqueta,
   buscarProdutoDetalhe,
-  buscarProdutoPorCodigoBarras,
   buscarProdutos,
   enfileirarEtiqueta,
   liberarEndereco,
@@ -13,7 +12,6 @@ import {
   reimprimirEtiqueta,
 } from '../api/client';
 import CameraScannerModal from '../components/CameraScannerModal';
-import ScannerInput from '../components/ScannerInput';
 import type { DadosEtiqueta } from '../components/EtiquetaModal';
 import { EnderecoComStatus, Produto, ProdutoComPosicoes } from '../types';
 import { DATA_MAX, DATA_MIN, formatarData, isDataIsoValida } from '../utils/data';
@@ -22,7 +20,7 @@ import { BADGE_STATUS_VALIDADE, ROTULO_STATUS_VALIDADE } from '../utils/statusVa
 
 // Coletor movel (celular do operador): fora do layout com menu lateral, tela cheia e botoes
 // grandes. Entrada grava a posicao e manda a etiqueta pra fila da Estacao de impressao (PC
-// da impressora); Saida le o codigo de barras da caixa e da baixa na posicao escolhida.
+// da impressora); Saida le o QR code colado na posicao e da baixa nela.
 type Modo = 'inicio' | 'entrada' | 'saida';
 
 // tempo entre consultas do status da etiqueta na fila (celular esperando o PC imprimir)
@@ -88,6 +86,7 @@ function EntradaColetor() {
   const [validade, setValidade] = useState('');
   const [lote, setLote] = useState('');
   const [codigoEndereco, setCodigoEndereco] = useState('');
+  const [camaraAberta, setCamaraAberta] = useState(false);
   const [conferencia, setConferencia] = useState<ConferenciaEndereco>({ estado: 'vazio' });
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
@@ -123,6 +122,7 @@ function EntradaColetor() {
     setValidade('');
     setLote('');
     setCodigoEndereco('');
+    setCamaraAberta(false);
     setErro('');
     setConcluida(null);
   }
@@ -224,8 +224,15 @@ function EntradaColetor() {
         <input value={lote} onChange={(e) => setLote(e.target.value)} className="input text-lg" />
       </label>
 
-      <label className="block text-sm">
+      <div className="text-sm">
         <span className="mb-1 block font-medium text-ink-600">Posição</span>
+        <button
+          type="button"
+          onClick={() => setCamaraAberta(true)}
+          className="mb-2 flex h-16 w-full items-center justify-center gap-2 rounded-soft bg-steel-900 font-display text-xl font-bold uppercase tracking-wide text-white shadow-md active:bg-steel-700"
+        >
+          📷 Ler QR da posição
+        </button>
         <input
           value={codigoEndereco}
           onChange={(e) => setCodigoEndereco(e.target.value.toUpperCase())}
@@ -233,10 +240,24 @@ function EntradaColetor() {
           autoCorrect="off"
           spellCheck={false}
           className="input data-code text-lg"
-          placeholder="Ex: AD0102"
+          placeholder="Ou digite. Ex: AD0102"
+          aria-label="Código da posição"
         />
         <StatusPosicao conferencia={conferencia} />
-      </label>
+      </div>
+
+      {camaraAberta && (
+        <CameraScannerModal
+          apenasQr
+          titulo="Ler QR da posição"
+          onDecode={(codigo) => {
+            setCamaraAberta(false);
+            // mesma conferencia do digitado (existe? livre? bloqueada?) roda pelo useEffect
+            setCodigoEndereco(codigo.trim().toUpperCase());
+          }}
+          onClose={() => setCamaraAberta(false)}
+        />
+      )}
 
       {erro && <p className="text-sm text-signal-red600">{erro}</p>}
 
@@ -403,74 +424,186 @@ function EntradaConcluida({ dados, etiquetaIdInicial, onNova }: { dados: DadosEt
   );
 }
 
+// Saida: operador le o QR colado na posicao (guarda so o codigo, ex AD0102) e cai na tela
+// daquela posicao, igual clicar nela no mapa do PC. Antes lia o codigo de barras da caixa,
+// mas o mesmo produto esta em varias posicoes e o operador tinha que escolher na lista.
 function SaidaColetor() {
   const [camaraAberta, setCamaraAberta] = useState(true);
-  const [produto, setProduto] = useState<ProdutoComPosicoes | null>(null);
-  const [escolhidaId, setEscolhidaId] = useState<number | null>(null);
-  const [parcial, setParcial] = useState(false);
-  const [qtdParcial, setQtdParcial] = useState('');
+  const [endereco, setEndereco] = useState<EnderecoComStatus | null>(null);
+  const [digitado, setDigitado] = useState('');
   const [carregando, setCarregando] = useState(false);
-  const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
   const [aviso, setAviso] = useState('');
 
-  async function handleCodigo(codigo: string) {
+  async function abrirPosicao(lido: string) {
+    const codigo = lido.trim().toUpperCase();
+    if (!codigo) return;
     setCarregando(true);
     setErro('');
     setAviso('');
-    setProduto(null);
     try {
-      // etiqueta usa o proprio codigo do produto quando nao tem EAN cadastrado
-      const achado = await buscarProdutoPorCodigoBarras(codigo).catch(async () => {
-        const lista = await buscarProdutos(codigo);
-        const exato = lista.find((p) => p.codigo === codigo);
-        if (!exato) throw new Error(`Nenhum produto com o código ${codigo}.`);
-        return exato;
-      });
-      const detalhe = await buscarProdutoDetalhe(achado.id);
-      if (detalhe.posicoes.length === 0) {
-        setErro(`${detalhe.nome} não está em nenhuma posição.`);
-        return;
-      }
-      setProduto(detalhe);
-      setEscolhidaId(detalhe.posicoes[0].endereco_id); // FEFO: vence primeiro ja vem selecionada
-      setParcial(false);
-      setQtdParcial('');
+      setEndereco(await buscarEnderecoPorCodigo(codigo));
+      setDigitado('');
     } catch (err: any) {
-      setErro(err.message ?? 'Código não encontrado.');
+      const naoExiste = String(err.message).toLowerCase().includes('nao encontrado');
+      setErro(naoExiste ? `"${codigo}" não é uma posição. Leia o QR code colado na posição.` : err.message ?? 'Erro ao buscar a posição.');
     } finally {
       setCarregando(false);
     }
   }
 
-  async function handleBaixa() {
+  function lerOutra() {
+    setEndereco(null);
+    setErro('');
+    setCamaraAberta(true);
+  }
+
+  if (endereco) {
+    return (
+      <TelaPosicaoSaida
+        endereco={endereco}
+        onConcluida={(mensagem) => {
+          setEndereco(null);
+          setAviso(mensagem);
+        }}
+        onLerOutra={lerOutra}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {aviso && <p className="panel border-l-4 border-l-signal-green600 p-3 text-base font-medium text-signal-green600">{aviso}</p>}
+
+      <p className="text-center text-sm text-ink-600">Aponte a câmera para o QR code colado na posição.</p>
+      <button
+        type="button"
+        onClick={() => setCamaraAberta(true)}
+        className="flex h-28 w-full items-center justify-center gap-2 rounded-soft bg-steel-900 font-display text-2xl font-bold uppercase tracking-wide text-white shadow-md active:bg-steel-700"
+      >
+        📷 Ler QR da posição
+      </button>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          abrirPosicao(digitado);
+        }}
+        className="space-y-1"
+      >
+        <p className="text-sm text-ink-600">Ou digite a posição:</p>
+        <div className="flex gap-2">
+          <input
+            value={digitado}
+            onChange={(e) => setDigitado(e.target.value.toUpperCase())}
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            className="input data-code flex-1 text-lg"
+            placeholder="Ex: AD0102"
+          />
+          <button type="submit" disabled={!digitado.trim() || carregando} className="btn-primary px-5">
+            Abrir
+          </button>
+        </div>
+      </form>
+
+      {carregando && <p className="text-sm text-steel-400">Buscando posição...</p>}
+      {erro && <p className="text-base font-medium text-signal-red600">{erro}</p>}
+
+      {camaraAberta && (
+        <CameraScannerModal
+          apenasQr
+          titulo="Ler QR da posição"
+          onDecode={(codigo) => {
+            setCamaraAberta(false);
+            abrirPosicao(codigo);
+          }}
+          onClose={() => setCamaraAberta(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+type AcaoSaida = null | 'tudo' | 'parte';
+
+function TelaPosicaoSaida({
+  endereco,
+  onConcluida,
+  onLerOutra,
+}: {
+  endereco: EnderecoComStatus;
+  onConcluida: (mensagem: string) => void;
+  onLerOutra: () => void;
+}) {
+  const produto = endereco.produto;
+  const [acao, setAcao] = useState<AcaoSaida>(null);
+  const [qtdParte, setQtdParte] = useState('');
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState('');
+  // FEFO: outra posicao do mesmo produto que vence antes desta (so aviso, nao trava)
+  const [venceAntes, setVenceAntes] = useState<{ codigo: string; validade: string } | null>(null);
+
+  useEffect(() => {
     if (!produto) return;
-    const posicao = produto.posicoes.find((p) => p.endereco_id === escolhidaId);
-    if (!posicao) return;
+    let ativo = true;
+    buscarProdutoDetalhe(produto.id)
+      .then((detalhe) => {
+        if (!ativo) return;
+        // posicoes ja vem ordenadas por validade: a primeira que vence antes e' a mais antiga
+        const anterior = detalhe.posicoes.find((p) => p.endereco_id !== endereco.id && p.validade < produto.validade);
+        setVenceAntes(anterior ? { codigo: anterior.codigo_endereco, validade: anterior.validade } : null);
+      })
+      .catch(() => {}); // aviso e' extra: sem rede pra ele, segue sem
+    return () => {
+      ativo = false;
+    };
+  }, [endereco.id, produto?.id]);
 
-    let qtd = posicao.quantidade;
-    if (parcial) {
-      qtd = Number(qtdParcial.replace(',', '.'));
-      if (!qtd || qtd <= 0 || qtd > posicao.quantidade) {
-        setErro(`Quantidade deve ser entre 0 e ${posicao.quantidade}.`);
-        return;
-      }
-    }
+  const bannerBloqueio = endereco.bloqueado && (
+    <div className="rounded-soft border-2 border-signal-red600 bg-white p-3 text-sm text-signal-red600">
+      <strong>⚠ Posição bloqueada:</strong> {endereco.bloqueio_motivo ?? 'sem motivo'}
+    </div>
+  );
 
+  if (!produto) {
+    return (
+      <div className="space-y-4">
+        <div className="panel p-4 text-center">
+          <p className="data-code text-4xl font-bold text-ink-900">{endereco.codigo}</p>
+          <p className="mt-2 text-lg font-semibold text-steel-700">Posição livre</p>
+          <p className="text-sm text-ink-600">Não tem nada para retirar aqui.</p>
+        </div>
+        {bannerBloqueio}
+        <button type="button" onClick={onLerOutra} className="btn-primary w-full py-4 text-base">
+          📷 Ler outra posição
+        </button>
+      </div>
+    );
+  }
+
+  const total = produto.quantidade;
+  const rotulo = produto.unidade || 'UN';
+  const qtdNumero = Number(qtdParte.replace(',', '.'));
+  const qtdParteValida = qtdNumero > 0 && qtdNumero <= total;
+
+  async function retirar(qtd: number) {
+    if (!produto) return;
     setSalvando(true);
     setErro('');
     try {
-      if (parcial && qtd < posicao.quantidade) {
-        await baixarParcialEndereco(posicao.endereco_id, qtd);
+      const retirada = formatarQtdCx(qtd, produto.qt_por_cx, produto.unidade);
+      if (qtd < total) {
+        const r = await baixarParcialEndereco(endereco.id, qtd);
+        const restante = formatarQtdCx(r.quantidade_restante, produto.qt_por_cx, produto.unidade);
+        onConcluida(`✓ Retirado ${retirada} de ${produto.nome} da posição ${endereco.codigo}. Ficou ${restante} lá.`);
       } else {
-        await liberarEndereco(posicao.endereco_id);
+        await liberarEndereco(endereco.id);
+        onConcluida(`✓ Retirado ${retirada} de ${produto.nome}. Posição ${endereco.codigo} agora está livre.`);
       }
-      setAviso(
-        `✓ Saída de ${formatarQtdCx(qtd, produto.qt_por_cx, produto.unidade)} de ${produto.nome} na posição ${posicao.codigo_endereco}`
-      );
-      setProduto(null);
     } catch (err: any) {
-      setErro(err.message ?? 'Erro ao dar saída.');
+      setErro(err.message ?? 'Erro ao retirar.');
     } finally {
       setSalvando(false);
     }
@@ -478,101 +611,110 @@ function SaidaColetor() {
 
   return (
     <div className="space-y-4">
-      {aviso && <p className="panel p-3 text-sm font-medium text-signal-green600">{aviso}</p>}
-
-      {!produto && (
-        <>
-          <button
-            type="button"
-            onClick={() => setCamaraAberta(true)}
-            className="flex h-24 w-full items-center justify-center gap-2 rounded-soft bg-steel-900 font-display text-2xl font-bold uppercase tracking-wide text-white shadow-md active:bg-steel-700"
-          >
-            📷 Ler código
-          </button>
-          <div>
-            <p className="mb-1 text-sm text-ink-600">Ou digite o código de barras:</p>
-            <ScannerInput onScan={handleCodigo} autoFocus={false} placeholder="Código de barras..." />
+      <div className="panel space-y-3 p-4">
+        <p className="data-code text-center text-4xl font-bold text-ink-900">{endereco.codigo}</p>
+        <div>
+          <p className="text-lg font-semibold leading-snug text-ink-900">{produto.nome}</p>
+          <p className="data-code text-xs text-steel-400">{produto.codigo}</p>
+        </div>
+        <dl className="grid grid-cols-2 gap-2 text-sm">
+          <div className="col-span-2 rounded-tag bg-concrete-100 p-2">
+            <dt className="text-xs text-steel-400">Quantidade na posição</dt>
+            <dd className="text-xl font-bold text-ink-900">{formatarQtdCx(total, produto.qt_por_cx, produto.unidade)}</dd>
           </div>
-        </>
+          <div className="rounded-tag bg-concrete-100 p-2">
+            <dt className="text-xs text-steel-400">Validade</dt>
+            <dd className="font-semibold text-ink-900">{formatarData(produto.validade)}</dd>
+          </div>
+          <div className="rounded-tag bg-concrete-100 p-2">
+            <dt className="text-xs text-steel-400">Lote</dt>
+            <dd className="font-semibold text-ink-900">{produto.lote ?? '—'}</dd>
+          </div>
+        </dl>
+        {produto.status_validade !== 'normal' && (
+          <span className={BADGE_STATUS_VALIDADE[produto.status_validade]}>{ROTULO_STATUS_VALIDADE[produto.status_validade]}</span>
+        )}
+      </div>
+
+      {bannerBloqueio}
+
+      {venceAntes && (
+        <div className="rounded-soft border-2 border-signal-amber600 bg-white p-3 text-sm text-ink-900">
+          <strong className="text-signal-amber600">⚠ Atenção:</strong> a posição <strong className="data-code">{venceAntes.codigo}</strong> tem
+          esse produto vencendo antes ({formatarData(venceAntes.validade)}). Se der, retire de lá primeiro.
+        </div>
       )}
 
-      {carregando && <p className="text-sm text-steel-400">Buscando produto...</p>}
-      {erro && <p className="text-sm text-signal-red600">{erro}</p>}
+      {erro && <p className="text-base font-medium text-signal-red600">{erro}</p>}
 
-      {produto && (
+      {acao === null && (
         <div className="space-y-3">
-          <div className="panel p-3">
-            <p className="font-semibold text-ink-900">{produto.nome}</p>
-            <p className="data-code text-xs text-steel-400">{produto.codigo}</p>
-          </div>
-
-          <p className="text-sm font-medium text-ink-600">Escolha a posição:</p>
-          <ul className="space-y-2">
-            {produto.posicoes.map((p, i) => (
-              <li key={p.endereco_id}>
-                <button
-                  type="button"
-                  onClick={() => setEscolhidaId(p.endereco_id)}
-                  className={`w-full rounded-soft border-2 bg-white p-3 text-left ${
-                    escolhidaId === p.endereco_id ? 'border-rust-600' : 'border-steel-300/60'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="data-code text-lg font-bold text-ink-900">{p.codigo_endereco}</span>
-                    {i === 0 && <span className="tag-amber">Vence primeiro</span>}
-                  </div>
-                  <div className="mt-1 text-sm text-ink-600">
-                    {formatarQtdCx(p.quantidade, produto.qt_por_cx, produto.unidade)} · vence {formatarData(p.validade)} · lote {p.lote ?? '—'}
-                  </div>
-                  {p.status_validade !== 'normal' && (
-                    <span className={`mt-1 ${BADGE_STATUS_VALIDADE[p.status_validade]}`}>{ROTULO_STATUS_VALIDADE[p.status_validade]}</span>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setParcial(false)}
-              className={`flex-1 rounded-soft border-2 py-2 text-sm font-semibold ${!parcial ? 'border-rust-600 bg-rust-100/40 text-ink-900' : 'border-steel-300 bg-white text-steel-700'}`}
-            >
-              Pallet inteiro
-            </button>
-            <button
-              type="button"
-              onClick={() => setParcial(true)}
-              className={`flex-1 rounded-soft border-2 py-2 text-sm font-semibold ${parcial ? 'border-rust-600 bg-rust-100/40 text-ink-900' : 'border-steel-300 bg-white text-steel-700'}`}
-            >
-              Parte
-            </button>
-          </div>
-
-          {parcial && (
-            <label className="block text-sm">
-              <span className="mb-1 block font-medium text-ink-600">Quantidade a retirar ({produto.unidade || 'UN'})</span>
-              <input inputMode="decimal" value={qtdParcial} onChange={(e) => setQtdParcial(e.target.value)} className="input text-lg" autoFocus />
-            </label>
-          )}
-
-          <button type="button" onClick={handleBaixa} disabled={salvando} className="btn-primary w-full py-4 text-base">
-            {salvando ? 'Salvando...' : 'Confirmar saída'}
+          <button type="button" onClick={() => setAcao('tudo')} className="btn-primary w-full py-5 text-lg">
+            Retirar tudo
           </button>
-          <button type="button" onClick={() => setProduto(null)} className="btn-secondary w-full py-3">
-            Cancelar
+          <button
+            type="button"
+            onClick={() => {
+              setQtdParte('');
+              setAcao('parte');
+            }}
+            className="btn-secondary w-full py-5 text-lg"
+          >
+            Retirar parte
+          </button>
+          <button type="button" onClick={onLerOutra} className="w-full py-3 text-sm text-steel-400 underline">
+            Ler outra posição
           </button>
         </div>
       )}
 
-      {camaraAberta && (
-        <CameraScannerModal
-          onDecode={(codigo) => {
-            setCamaraAberta(false);
-            handleCodigo(codigo.trim());
+      {acao === 'tudo' && (
+        <div className="panel space-y-3 border-2 border-rust-600 p-4">
+          <p className="text-base text-ink-900">
+            Retirar <strong>todo o pallet</strong> ({formatarQtdCx(total, produto.qt_por_cx, produto.unidade)}) da posição{' '}
+            <strong className="data-code">{endereco.codigo}</strong>?
+          </p>
+          <button type="button" onClick={() => retirar(total)} disabled={salvando} className="btn-primary w-full py-4 text-base">
+            {salvando ? 'Salvando...' : 'Sim, retirar tudo'}
+          </button>
+          <button type="button" onClick={() => setAcao(null)} disabled={salvando} className="btn-secondary w-full py-3">
+            Voltar
+          </button>
+        </div>
+      )}
+
+      {acao === 'parte' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!qtdParteValida) {
+              setErro(`Digite uma quantidade entre 0 e ${total} ${rotulo}.`);
+              return;
+            }
+            retirar(qtdNumero);
           }}
-          onClose={() => setCamaraAberta(false)}
-        />
+          className="panel space-y-3 border-2 border-rust-600 p-4"
+        >
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium text-ink-600">
+              Quantas {rotulo} vai retirar? (tem {total})
+            </span>
+            <input inputMode="decimal" value={qtdParte} onChange={(e) => setQtdParte(e.target.value)} className="input text-2xl" autoFocus />
+          </label>
+          {qtdParteValida && (
+            <p className="text-sm text-ink-600">
+              Retirando {formatarQtdCx(qtdNumero, produto.qt_por_cx, produto.unidade)}. Fica{' '}
+              <strong>{formatarQtdCx(Math.round((total - qtdNumero) * 1e6) / 1e6, produto.qt_por_cx, produto.unidade)}</strong> na posição.
+            </p>
+          )}
+          {qtdNumero > total && <p className="text-sm font-medium text-signal-red600">Mais do que tem na posição ({total} {rotulo}).</p>}
+          <button type="submit" disabled={salvando || !qtdParteValida} className="btn-primary w-full py-4 text-base">
+            {salvando ? 'Salvando...' : 'Confirmar retirada'}
+          </button>
+          <button type="button" onClick={() => setAcao(null)} disabled={salvando} className="btn-secondary w-full py-3">
+            Voltar
+          </button>
+        </form>
       )}
     </div>
   );
