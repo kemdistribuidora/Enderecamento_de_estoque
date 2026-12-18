@@ -68,6 +68,10 @@ CREATE TABLE IF NOT EXISTS enderecos (
   lado TEXT NOT NULL CHECK (lado IN ('E', 'D')),
   andar INTEGER NOT NULL,
   posicao INTEGER NOT NULL,
+  -- coluna fisica no mapa (contando colunas_antes da prateleira). NULL = colunas_antes + posicao.
+  -- Preenchida quando a numeracao segue direto por cima de um buraco (ex: AD andar 1:
+  -- ...12, passagem, 13... enquanto o andar 3 tem 13/14 em cima da passagem).
+  coluna INTEGER,
   codigo TEXT NOT NULL UNIQUE,
   bloqueado INTEGER NOT NULL DEFAULT 0,
   bloqueio_motivo TEXT,

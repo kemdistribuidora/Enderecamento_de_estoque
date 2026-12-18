@@ -46,7 +46,7 @@ mapaRouter.get('/:setorId', async (req, res) => {
     const enderecosRs = await db.execute({
       sql: `
         SELECT
-          e.id, e.prateleira_id, e.corredor, e.lado, e.andar, e.posicao, e.codigo, e.bloqueado, e.bloqueio_motivo,
+          e.id, e.prateleira_id, e.corredor, e.lado, e.andar, e.posicao, e.coluna, e.codigo, e.bloqueado, e.bloqueio_motivo,
           ep.quantidade as quantidade, ep.validade as validade, ep.lote as lote, ep.criado_em as criado_em,
           p.id as produto_id, p.codigo as produto_codigo, p.nome as produto_nome, p.codigo_barras as produto_codigo_barras, p.peso_caixa as produto_peso_caixa, p.qt_por_cx as produto_qt_por_cx, p.unidade as produto_unidade, p.cor_marcador as produto_cor_marcador
         FROM enderecos e
@@ -68,6 +68,7 @@ mapaRouter.get('/:setorId', async (req, res) => {
         lado: r.lado,
         andar: Number(r.andar),
         posicao: Number(r.posicao),
+        coluna: r.coluna == null ? null : Number(r.coluna),
         codigo: r.codigo,
         bloqueado: Boolean(r.bloqueado),
         bloqueio_motivo: r.bloqueio_motivo ?? null,

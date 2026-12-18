@@ -29,6 +29,7 @@ export interface EnderecoComStatus {
   lado: 'E' | 'D';
   andar: number;
   posicao: number;
+  coluna?: number | null; // coluna fisica no mapa quando difere de colunasAntes + posicao
   codigo: string;
   bloqueado: boolean;
   bloqueio_motivo: string | null;

@@ -16,7 +16,9 @@ interface SetorDef {
   andares: number;
   posicoesPorAndar: number;
   prateleirasExtras?: PrateleiraExtra[];
-  // enderecos que nao existem fisicamente (ex: passagem entre corredores), nao criados
+  // vagas fisicas sem prateleira (ex: passagem entre corredores), no formato do codigo mas
+  // contando a vaga fisica (depois de colunasAntes), nao o numero final: nao viram endereco
+  // e a numeracao do andar segue direto por cima delas (...12, passagem, 13...)
   enderecosInexistentes?: string[];
   // passagem antes da posicao 1, por prateleira (chave = letra+lado, ex 'AD'): o mapa
   // desenha N colunas vazias e a numeracao comeca do 1 depois delas (24 - N posicoes)
@@ -33,7 +35,8 @@ const SETORES: SetorDef[] = [
     prateleirasExtras: [{ aposPrateleiraOrdem: 1, letra: 'B', lado: 'E' }],
     // passagens que ligam o corredor A ao B atravessando AD+BE:
     // - 2 colunas no inicio, nos 3 andares (numeracao comeca do 1 depois delas)
-    // - posicoes 13/14 dos andares 1 e 2 sem prateleira (andar 3 passa por cima)
+    // - vagas 13/14 dos andares 1 e 2 sem prateleira (andar 3 passa por cima); nesses
+    //   andares a numeracao segue 12, passagem, 13..20 (andar 3 vai de 1 a 22)
     colunasAntes: { AD: 2, BE: 2 },
     enderecosInexistentes: ['AD113', 'AD114', 'AD213', 'AD214', 'BE113', 'BE114', 'BE213', 'BE214'],
   },
@@ -148,12 +151,16 @@ async function seed() {
       const prateleiraId = Number(prateleiraInfo.lastInsertRowid);
 
       for (let andar = def.andares; andar >= 1; andar--) {
-        for (let posicao = 1; posicao <= def.posicoesPorAndar - colunasAntes; posicao++) {
+        let posicao = 0;
+        for (let vaga = 1; vaga <= def.posicoesPorAndar - colunasAntes; vaga++) {
+          if (def.enderecosInexistentes?.includes(formatarEndereco(dono.letra, dono.lado, andar, vaga))) continue;
+          posicao++;
           const codigo = formatarEndereco(dono.letra, dono.lado, andar, posicao);
-          if (def.enderecosInexistentes?.includes(codigo)) continue;
+          // coluna so quando a numeracao ja descolou da vaga fisica (pulou um buraco)
+          const coluna = posicao === vaga ? null : colunasAntes + vaga;
           const enderecoInfo = await db.execute({
-            sql: `INSERT INTO enderecos (prateleira_id, corredor, lado, andar, posicao, codigo) VALUES (?, ?, ?, ?, ?, ?)`,
-            args: [prateleiraId, dono.letra, dono.lado, andar, posicao, codigo],
+            sql: `INSERT INTO enderecos (prateleira_id, corredor, lado, andar, posicao, coluna, codigo) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            args: [prateleiraId, dono.letra, dono.lado, andar, posicao, coluna, codigo],
           });
           enderecoIds.push(Number(enderecoInfo.lastInsertRowid));
         }

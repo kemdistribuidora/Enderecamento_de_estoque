@@ -55,6 +55,7 @@ export interface EstoquePosicao {
 
 // Endereco com status calculado (join) + produto ocupante, se houver
 export interface EnderecoComStatus extends Endereco {
+  coluna?: number | null; // coluna fisica no mapa (so no /api/mapa); ver enderecos.coluna
   status: 'livre' | 'ocupado';
   produto?: {
     id: number;

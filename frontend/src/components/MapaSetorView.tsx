@@ -116,11 +116,11 @@ function BlocoPrateleira({
   // coluna = numero da posicao (nao a contagem): posicao inexistente no meio (passagem
   // entre corredores) vira buraco no lugar certo em vez de puxar as seguintes pra esquerda.
   // colunasAntes = passagem antes da posicao 1 (numeracao comeca do 1 depois dela).
-  const colunas = colunasAntes + Math.max(...posicoes.map((p) => p.posicao));
+  // coluna explicita = numeracao segue direto por cima de um buraco (ex: ...12, passagem, 13).
+  const colunaDe = (p: EnderecoComStatus) => p.coluna ?? colunasAntes + p.posicao;
+  const colunas = Math.max(...posicoes.map(colunaDe));
   const grade = andares.map((andar) =>
-    Array.from({ length: colunas }, (_, i) =>
-      posicoes.find((x) => x.andar === andar && x.posicao === i + 1 - colunasAntes)
-    )
+    Array.from({ length: colunas }, (_, i) => posicoes.find((x) => x.andar === andar && colunaDe(x) === i + 1))
   );
   // buracos vizinhos viram um retangulo tracejado so (ex: passagem 15/16 dos andares 1 e 2)
   const passagens: { linha: number; col: number; largura: number; altura: number }[] = [];
