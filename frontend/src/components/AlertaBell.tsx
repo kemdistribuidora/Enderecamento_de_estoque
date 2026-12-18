@@ -29,7 +29,8 @@ export default function AlertaBell() {
     return () => clearInterval(timer);
   }, []);
 
-  const total = contagens ? contagens.emergencias + contagens.divergencias + contagens.bloqueios : 0;
+  // Emergencias de vencimento fora do sino enquanto a tela Validade esta oculta.
+  const total = contagens ? contagens.divergencias + contagens.bloqueios : 0;
 
   function irPara(rota: string) {
     setAberto(false);
@@ -64,12 +65,6 @@ export default function AlertaBell() {
           <div className="panel absolute right-0 z-20 mt-2 w-72 py-1 text-sm">
             {!contagens && <p className="px-3 py-2 text-steel-400">Carregando...</p>}
             {contagens && total === 0 && <p className="px-3 py-2 text-ink-600">Sem alertas no momento.</p>}
-            {contagens && contagens.emergencias > 0 && (
-              <ItemAlerta
-                texto={`${contagens.emergencias} produto(s) em emergência de vencimento`}
-                onClick={() => irPara('/validade')}
-              />
-            )}
             {contagens && contagens.divergencias > 0 && (
               <ItemAlerta
                 texto={`${contagens.divergencias} produto(s) com divergência de estoque`}

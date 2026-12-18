@@ -5,6 +5,8 @@ type NavItem = {
   to: string;
   label: string;
   end?: boolean;
+  // Oculto do menu; rota continua acessivel pela URL.
+  oculto?: boolean;
 };
 
 type NavGroup = {
@@ -69,8 +71,8 @@ const groups: NavGroup[] = [
       { to: '/estoque-total', label: 'Estoque Total' },
       { to: '/posicionamento', label: 'Posicionar Estoque' },
       { to: '/historico', label: 'Histórico' },
-      { to: '/validade', label: 'Validade' },
-      { to: '/contagem', label: 'Contagem Cíclica' },
+      { to: '/validade', label: 'Validade', oculto: true },
+      { to: '/contagem', label: 'Contagem Cíclica', oculto: true },
       { to: '/estacao-impressao', label: 'Estação de Impressão' },
       { to: '/etiquetas-qr', label: 'Etiquetas QR (posições)' },
       { to: '/coletor', label: 'Coletor (celular)' },
@@ -80,7 +82,7 @@ const groups: NavGroup[] = [
     label: 'Cadastros',
     icon: CadastrosIcon,
     items: [
-      { to: '/cadastro', label: 'Cadastro de Produtos' },
+      { to: '/cadastro', label: 'Cadastro de Produtos', oculto: true },
       { to: '/importacao', label: 'Importar Winthor' },
     ],
   },
@@ -147,7 +149,7 @@ export default function Sidebar({ collapsed, onExpand }: SidebarProps) {
                 </button>
                 {openGroups[group.label] && (
                   <div className="flex flex-col gap-1 pb-2">
-                    {group.items.map((item) => (
+                    {group.items.filter((item) => !item.oculto).map((item) => (
                       <NavLink key={item.to} to={item.to} end={item.end} className={linkClass}>
                         {item.label}
                       </NavLink>
