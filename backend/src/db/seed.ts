@@ -28,9 +28,14 @@ const SETORES: SetorDef[] = [
     posicoesPorAndar: 24,
     // BE: prateleira extra encostada na AD (ordem 1), sem corredor entre elas.
     prateleirasExtras: [{ aposPrateleiraOrdem: 1, letra: 'B', lado: 'E' }],
-    // passagem que liga o corredor A ao B atravessando AD+BE: posicoes 15/16 dos andares
-    // 1 e 2 sem prateleira (andar 3 passa por cima)
-    enderecosInexistentes: ['AD115', 'AD116', 'AD215', 'AD216', 'BE115', 'BE116', 'BE215', 'BE216'],
+    // passagens que ligam o corredor A ao B atravessando AD+BE:
+    // - posicoes 15/16 dos andares 1 e 2 sem prateleira (andar 3 passa por cima)
+    // - posicoes 01/02 dos 3 andares (passagem inteira, sem nada por cima)
+    enderecosInexistentes: [
+      'AD101', 'AD102', 'AD201', 'AD202', 'AD301', 'AD302',
+      'BE101', 'BE102', 'BE201', 'BE202', 'BE301', 'BE302',
+      'AD115', 'AD116', 'AD215', 'AD216', 'BE115', 'BE116', 'BE215', 'BE216',
+    ],
   },
   { nome: 'Seco 1', corredores: ['C', 'D', 'E'], andares: 3, posicoesPorAndar: 24 },
 ];
