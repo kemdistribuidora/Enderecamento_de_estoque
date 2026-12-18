@@ -44,6 +44,7 @@ export async function initSchema(): Promise<void> {
   await adicionarColunaSeNaoExiste('estoque_posicoes', 'criado_em', 'TEXT');
   const prateleirasNovas = await adicionarColunaSeNaoExiste('prateleiras', 'letra', `TEXT NOT NULL DEFAULT ''`);
   await adicionarColunaSeNaoExiste('prateleiras', 'lado', `TEXT NOT NULL DEFAULT 'D'`);
+  await adicionarColunaSeNaoExiste('prateleiras', 'colunas_antes', 'INTEGER NOT NULL DEFAULT 0');
   const corredoresNovo = await adicionarColunaSeNaoExiste('corredores', 'apos_prateleira_ordem', 'INTEGER NOT NULL DEFAULT 0');
   await adicionarColunaSeNaoExiste('enderecos', 'bloqueado', 'INTEGER NOT NULL DEFAULT 0');
   await adicionarColunaSeNaoExiste('enderecos', 'bloqueio_motivo', 'TEXT');

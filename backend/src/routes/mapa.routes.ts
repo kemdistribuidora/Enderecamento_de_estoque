@@ -34,7 +34,7 @@ mapaRouter.get('/:setorId', async (req, res) => {
   }));
 
   const prateleirasRs = await db.execute({
-    sql: `SELECT id, ordem, letra, lado FROM prateleiras WHERE setor_id = ? ORDER BY ordem`,
+    sql: `SELECT id, ordem, letra, lado, colunas_antes FROM prateleiras WHERE setor_id = ? ORDER BY ordem`,
     args: [setorId],
   });
   const prateleirasRows = prateleirasRs.rows as any[];
@@ -100,6 +100,7 @@ mapaRouter.get('/:setorId', async (req, res) => {
       id: Number(r.id),
       ordem: Number(r.ordem),
       dono: { letra: r.letra as string, lado: r.lado as 'E' | 'D' },
+      colunasAntes: Number(r.colunas_antes ?? 0),
       posicoes: enderecosPorPrateleira[Number(r.id)] ?? [],
     })),
   };

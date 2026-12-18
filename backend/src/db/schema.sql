@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS prateleiras (
   ordem INTEGER NOT NULL,
   letra TEXT NOT NULL DEFAULT '',
   lado TEXT NOT NULL DEFAULT 'D' CHECK (lado IN ('E', 'D')),
+  -- colunas vazias (passagem) desenhadas antes da posicao 1 no mapa, sem endereco nelas.
+  -- Ex: AD/BE comecam com passagem de 2 colunas, mas a numeracao comeca do 1 depois dela.
+  colunas_antes INTEGER NOT NULL DEFAULT 0,
   UNIQUE (setor_id, ordem)
 );
 

@@ -95,8 +95,10 @@ function BlocoPrateleira({
   idsCandidatos,
   candidatoPontilhado,
   corredorAcima,
+  colunasAntes = 0,
 }: {
   posicoes: EnderecoComStatus[];
+  colunasAntes?: number;
   letraDono: string;
   ladoDono: string;
   onSelect: (e: EnderecoComStatus) => void;
@@ -112,10 +114,13 @@ function BlocoPrateleira({
     corredorAcima ? a - b : b - a
   );
   // coluna = numero da posicao (nao a contagem): posicao inexistente no meio (passagem
-  // entre corredores) vira buraco no lugar certo em vez de puxar as seguintes pra esquerda
-  const colunas = Math.max(...posicoes.map((p) => p.posicao));
+  // entre corredores) vira buraco no lugar certo em vez de puxar as seguintes pra esquerda.
+  // colunasAntes = passagem antes da posicao 1 (numeracao comeca do 1 depois dela).
+  const colunas = colunasAntes + Math.max(...posicoes.map((p) => p.posicao));
   const grade = andares.map((andar) =>
-    Array.from({ length: colunas }, (_, i) => posicoes.find((x) => x.andar === andar && x.posicao === i + 1))
+    Array.from({ length: colunas }, (_, i) =>
+      posicoes.find((x) => x.andar === andar && x.posicao === i + 1 - colunasAntes)
+    )
   );
   // buracos vizinhos viram um retangulo tracejado so (ex: passagem 15/16 dos andares 1 e 2)
   const passagens: { linha: number; col: number; largura: number; altura: number }[] = [];
@@ -232,6 +237,7 @@ function ModalPrateleiraExpandida({
           <div className="w-full">
             <BlocoPrateleira
               posicoes={prateleira.posicoes}
+              colunasAntes={prateleira.colunasAntes}
               letraDono={prateleira.dono.letra}
               ladoDono={prateleira.dono.lado}
               onSelect={onSelect}
@@ -283,6 +289,7 @@ export default function MapaSetorView({ mapa, onSelect, enderecoDestacadoId, ids
           <div key={prateleira.id} className="flex flex-col gap-4">
             <BlocoPrateleira
               posicoes={prateleira.posicoes}
+              colunasAntes={prateleira.colunasAntes}
               letraDono={prateleira.dono.letra}
               ladoDono={prateleira.dono.lado}
               onSelect={onSelect}

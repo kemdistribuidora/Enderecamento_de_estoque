@@ -18,6 +18,9 @@ interface SetorDef {
   prateleirasExtras?: PrateleiraExtra[];
   // enderecos que nao existem fisicamente (ex: passagem entre corredores), nao criados
   enderecosInexistentes?: string[];
+  // passagem antes da posicao 1, por prateleira (chave = letra+lado, ex 'AD'): o mapa
+  // desenha N colunas vazias e a numeracao comeca do 1 depois delas (24 - N posicoes)
+  colunasAntes?: Record<string, number>;
 }
 
 const SETORES: SetorDef[] = [
@@ -29,13 +32,10 @@ const SETORES: SetorDef[] = [
     // BE: prateleira extra encostada na AD (ordem 1), sem corredor entre elas.
     prateleirasExtras: [{ aposPrateleiraOrdem: 1, letra: 'B', lado: 'E' }],
     // passagens que ligam o corredor A ao B atravessando AD+BE:
-    // - posicoes 15/16 dos andares 1 e 2 sem prateleira (andar 3 passa por cima)
-    // - posicoes 01/02 dos 3 andares (passagem inteira, sem nada por cima)
-    enderecosInexistentes: [
-      'AD101', 'AD102', 'AD201', 'AD202', 'AD301', 'AD302',
-      'BE101', 'BE102', 'BE201', 'BE202', 'BE301', 'BE302',
-      'AD115', 'AD116', 'AD215', 'AD216', 'BE115', 'BE116', 'BE215', 'BE216',
-    ],
+    // - 2 colunas no inicio, nos 3 andares (numeracao comeca do 1 depois delas)
+    // - posicoes 13/14 dos andares 1 e 2 sem prateleira (andar 3 passa por cima)
+    colunasAntes: { AD: 2, BE: 2 },
+    enderecosInexistentes: ['AD113', 'AD114', 'AD213', 'AD214', 'BE113', 'BE114', 'BE213', 'BE214'],
   },
   { nome: 'Seco 1', corredores: ['C', 'D', 'E'], andares: 3, posicoesPorAndar: 24 },
 ];
@@ -140,14 +140,15 @@ async function seed() {
 
     for (let ordem = 0; ordem < sequencia.length; ordem++) {
       const dono = sequencia[ordem];
+      const colunasAntes = def.colunasAntes?.[dono.letra + dono.lado] ?? 0;
       const prateleiraInfo = await db.execute({
-        sql: `INSERT INTO prateleiras (setor_id, ordem, letra, lado) VALUES (?, ?, ?, ?)`,
-        args: [setorId, ordem, dono.letra, dono.lado],
+        sql: `INSERT INTO prateleiras (setor_id, ordem, letra, lado, colunas_antes) VALUES (?, ?, ?, ?, ?)`,
+        args: [setorId, ordem, dono.letra, dono.lado, colunasAntes],
       });
       const prateleiraId = Number(prateleiraInfo.lastInsertRowid);
 
       for (let andar = def.andares; andar >= 1; andar--) {
-        for (let posicao = 1; posicao <= def.posicoesPorAndar; posicao++) {
+        for (let posicao = 1; posicao <= def.posicoesPorAndar - colunasAntes; posicao++) {
           const codigo = formatarEndereco(dono.letra, dono.lado, andar, posicao);
           if (def.enderecosInexistentes?.includes(codigo)) continue;
           const enderecoInfo = await db.execute({

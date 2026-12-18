@@ -60,6 +60,7 @@ export interface PrateleiraComPosicoes {
   id: number;
   ordem: number;
   dono: { letra: string; lado: 'E' | 'D' };
+  colunasAntes: number; // passagem desenhada antes da posicao 1
   posicoes: EnderecoComStatus[];
 }
 
