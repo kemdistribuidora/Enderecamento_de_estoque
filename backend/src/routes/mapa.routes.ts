@@ -25,16 +25,17 @@ mapaRouter.get('/:setorId', async (req, res) => {
   const setor: Setor = { id: Number(setorRow.id), nome: setorRow.nome, ordem: Number(setorRow.ordem) };
 
   const corredoresRs = await db.execute({
-    sql: `SELECT letra, apos_prateleira_ordem FROM corredores WHERE setor_id = ? ORDER BY ordem`,
+    sql: `SELECT letra, apos_prateleira_ordem, motor FROM corredores WHERE setor_id = ? ORDER BY ordem`,
     args: [setorId],
   });
   const corredores = (corredoresRs.rows as any[]).map((r) => ({
     letra: r.letra as string,
     aposPrateleiraOrdem: Number(r.apos_prateleira_ordem),
+    motor: (r.motor ?? null) as string | null,
   }));
 
   const prateleirasRs = await db.execute({
-    sql: `SELECT id, ordem, letra, lado, colunas_antes FROM prateleiras WHERE setor_id = ? ORDER BY ordem`,
+    sql: `SELECT id, ordem, letra, lado, colunas_antes, parede_depois, porta_coluna FROM prateleiras WHERE setor_id = ? ORDER BY ordem`,
     args: [setorId],
   });
   const prateleirasRows = prateleirasRs.rows as any[];
@@ -102,6 +103,8 @@ mapaRouter.get('/:setorId', async (req, res) => {
       ordem: Number(r.ordem),
       dono: { letra: r.letra as string, lado: r.lado as 'E' | 'D' },
       colunasAntes: Number(r.colunas_antes ?? 0),
+      paredeDepois: r.parede_depois ?? null,
+      portaColuna: r.porta_coluna == null ? null : Number(r.porta_coluna),
       posicoes: enderecosPorPrateleira[Number(r.id)] ?? [],
     })),
   };

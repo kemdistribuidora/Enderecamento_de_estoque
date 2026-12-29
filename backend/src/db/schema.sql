@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS corredores (
   letra TEXT NOT NULL,
   ordem INTEGER NOT NULL,
   apos_prateleira_ordem INTEGER NOT NULL DEFAULT 0,
+  -- motor (evaporador) que fica no corredor, so rotulo no mapa. NULL = sem motor identificado.
+  motor TEXT,
   UNIQUE (setor_id, letra),
   UNIQUE (setor_id, ordem)
 );
@@ -54,6 +56,10 @@ CREATE TABLE IF NOT EXISTS prateleiras (
   -- colunas vazias (passagem) desenhadas antes da posicao 1 no mapa, sem endereco nelas.
   -- Ex: AD/BE comecam com passagem de 2 colunas, mas a numeracao comeca do 1 depois dela.
   colunas_antes INTEGER NOT NULL DEFAULT 0,
+  -- parede logo depois da prateleira (rotulo no mapa) e a 1a das 2 colunas da porta nela.
+  -- NULL = sem parede.
+  parede_depois TEXT,
+  porta_coluna INTEGER,
   UNIQUE (setor_id, ordem)
 );
 

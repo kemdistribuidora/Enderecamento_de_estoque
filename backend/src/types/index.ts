@@ -94,12 +94,14 @@ export interface PrateleiraComPosicoes {
   ordem: number;
   dono: { letra: string; lado: 'E' | 'D' };
   colunasAntes: number; // passagem desenhada antes da posicao 1
+  paredeDepois: string | null; // rotulo da parede logo depois da prateleira
+  portaColuna: number | null; // 1a das 2 colunas da porta nessa parede
   posicoes: EnderecoComStatus[];
 }
 
 export interface MapaSetor {
   setor: Setor;
-  corredores: Array<{ letra: string; aposPrateleiraOrdem: number }>;
+  corredores: Array<{ letra: string; aposPrateleiraOrdem: number; motor: string | null }>;
   prateleiras: PrateleiraComPosicoes[];
 }
 

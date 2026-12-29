@@ -128,6 +128,8 @@ function BlocoPrateleira({
   grade.forEach((linhaGrade, linha) =>
     linhaGrade.forEach((p, col) => {
       if (p || coberto[linha][col]) return;
+      // vazio ate o fim da linha = quadro sem posicao, nao passagem: fica em branco
+      if (!linhaGrade.slice(col).some(Boolean)) return;
       let largura = 1;
       while (col + largura < colunas && !linhaGrade[col + largura] && !coberto[linha][col + largura]) largura++;
       let altura = 1;
@@ -185,7 +187,10 @@ function BlocoPrateleira({
               );
             }
             const area = passagens.find((a) => a.linha === linha && a.col === i);
-            if (!area) return null; // coberto por uma passagem ancorada antes
+            if (!area) {
+              // coberto por uma passagem ancorada antes, ou quadro sem posicao no fim da linha
+              return coberto[linha][i] ? null : <span key={`vazio-${andar}-${i}`} />;
+            }
             return (
               <div
                 key={`passagem-${andar}-${i}`}
@@ -254,10 +259,46 @@ function ModalPrateleiraExpandida({
   );
 }
 
-function FaixaCorredor({ letra }: { letra: string }) {
+function FaixaCorredor({ letra, motor }: { letra: string; motor: string | null }) {
   return (
     <div className="flex h-8 items-center justify-center rounded-tag border-2 border-dashed border-signal-amber600 bg-signal-amber100">
-      <span className="text-[10px] font-semibold tracking-wide text-signal-amber600">Corredor {letra}</span>
+      <span className="text-[10px] font-semibold tracking-wide text-signal-amber600">
+        Corredor {letra}
+        {motor && ` · ${motor}`}
+      </span>
+    </div>
+  );
+}
+
+// Mesma grade do BlocoPrateleira (coluna do andar + posicoes), pra porta cair alinhada na passagem.
+function FaixaParede({ rotulo, portaColuna, colunas }: { rotulo: string; portaColuna: number | null; colunas: number }) {
+  const parede = 'flex items-center justify-center rounded-tag bg-steel-600 text-white';
+  return (
+    <div
+      className="grid h-8 gap-x-1 px-3 text-[10px] font-semibold tracking-wide"
+      style={{ gridTemplateColumns: `auto repeat(${colunas}, minmax(0, 1fr))` }}
+    >
+      <span className="mr-1 w-4" />
+      {portaColuna === null ? (
+        <span className={parede} style={{ gridColumn: `span ${colunas}` }}>
+          {rotulo}
+        </span>
+      ) : (
+        <>
+          <span className={parede} style={{ gridColumn: `span ${portaColuna - 1}` }}>
+            {rotulo}
+          </span>
+          <span
+            className="flex items-center justify-center rounded-tag border-2 border-dashed border-steel-600 bg-white text-ink-600"
+            style={{ gridColumn: 'span 2' }}
+          >
+            Porta
+          </span>
+          <span className={parede} style={{ gridColumn: `span ${colunas - portaColuna - 1}` }}>
+            {rotulo}
+          </span>
+        </>
+      )}
     </div>
   );
 }
@@ -302,8 +343,15 @@ export default function MapaSetorView({ mapa, onSelect, enderecoDestacadoId, ids
             {mapa.corredores
               .filter((c) => c.aposPrateleiraOrdem === prateleira.ordem)
               .map((c) => (
-                <FaixaCorredor key={c.letra} letra={c.letra} />
+                <FaixaCorredor key={c.letra} letra={c.letra} motor={c.motor} />
               ))}
+            {prateleira.paredeDepois && (
+              <FaixaParede
+                rotulo={prateleira.paredeDepois}
+                portaColuna={prateleira.portaColuna}
+                colunas={Math.max(...prateleira.posicoes.map((p) => p.coluna ?? prateleira.colunasAntes + p.posicao))}
+              />
+            )}
           </div>
         ))}
       </div>
