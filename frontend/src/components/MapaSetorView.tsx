@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { CSSProperties, useState } from 'react';
 import { EnderecoComStatus, MapaSetor, PrateleiraComPosicoes } from '../types';
 import { formatarQtdCx } from '../utils/quantidade';
 import { formatarData } from '../utils/data';
@@ -9,6 +9,15 @@ interface Props {
   onSelect: (endereco: EnderecoComStatus) => void;
   enderecoDestacadoId?: number | null;
   idsCandidatos?: Set<number>;
+}
+
+// Prateleira cheia tem 24 colunas, com posicao quadrada. Setor com menos colunas ocupa a mesma
+// largura com posicoes mais largas, mantendo a altura das linhas igual em todas as abas
+// (celular e prateleira ampliada continuam quadradas).
+const COLUNAS_PADRAO = 24;
+
+function colunasDaPrateleira(p: PrateleiraComPosicoes): number {
+  return Math.max(0, ...p.posicoes.map((e) => e.coluna ?? p.colunasAntes + e.posicao));
 }
 
 function CelulaPosicao({
@@ -63,7 +72,7 @@ function CelulaPosicao({
     <button
       onClick={() => onClick(posicao)}
       title={posicao.bloqueado ? `${tituloBase} — ⚠ ${posicao.bloqueio_motivo}` : tituloBase}
-      className={`relative flex aspect-square min-w-0 items-center justify-center rounded-tag border-2 font-medium transition-transform hover:z-10 hover:scale-110 hover:opacity-90 ${
+      className={`relative flex aspect-square min-w-0 sm:aspect-[var(--proporcao-celula,1)] items-center justify-center rounded-tag border-2 font-medium transition-transform hover:z-10 hover:scale-110 hover:opacity-90 ${
         grande ? 'text-base' : 'text-xs'
       } ${corCandidato}`}
     >
@@ -306,6 +315,8 @@ function FaixaParede({ rotulo, portaColuna, colunas }: { rotulo: string; portaCo
 export default function MapaSetorView({ mapa, onSelect, enderecoDestacadoId, idsCandidatos }: Props) {
   const todasPosicoes = mapa.prateleiras.flatMap((p) => p.posicoes);
   const ocupados = todasPosicoes.filter((p) => p.status === 'ocupado').length;
+  const colunasSetor = Math.max(0, ...mapa.prateleiras.map(colunasDaPrateleira));
+  const proporcaoCelula = colunasSetor > 0 ? Math.max(1, COLUNAS_PADRAO / colunasSetor) : 1;
   const [prateleiraExpandida, setPrateleiraExpandida] = useState<PrateleiraComPosicoes | null>(null);
 
   const idsDestacados = new Set<number>(enderecoDestacadoId != null ? [enderecoDestacadoId] : []);
@@ -325,7 +336,10 @@ export default function MapaSetorView({ mapa, onSelect, enderecoDestacadoId, ids
           {ocupados}/{todasPosicoes.length} posições ocupadas
         </span>
       </div>
-      <div className="flex flex-col gap-4">
+      <div
+        className="flex flex-col gap-4"
+        style={{ '--proporcao-celula': proporcaoCelula } as CSSProperties}
+      >
         {mapa.prateleiras.map((prateleira) => (
           <div key={prateleira.id} className="flex flex-col gap-4">
             <BlocoPrateleira
@@ -349,7 +363,7 @@ export default function MapaSetorView({ mapa, onSelect, enderecoDestacadoId, ids
               <FaixaParede
                 rotulo={prateleira.paredeDepois}
                 portaColuna={prateleira.portaColuna}
-                colunas={Math.max(...prateleira.posicoes.map((p) => p.coluna ?? prateleira.colunasAntes + p.posicao))}
+                colunas={colunasDaPrateleira(prateleira)}
               />
             )}
           </div>
