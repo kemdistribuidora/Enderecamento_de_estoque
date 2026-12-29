@@ -1,35 +1,54 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { buscarDashboardKpis, buscarDivergenciasSobra } from '../api/client';
+import { AlertasCabecalho, buscarAlertas } from '../api/client';
 
-interface Contagens {
-  emergencias: number;
-  divergencias: number;
-  bloqueios: number;
-}
+// Economia de rows read no Turso (e de horas do Render): o sino roda em toda aba aberta, entao
+// atualiza a cada 5 min, para quando a aba fica escondida e atualiza ao voltar pra ela
+// (no maximo 1x por minuto) ou ao clicar no sino.
+const INTERVALO_MS = 5 * 60_000;
+const MINIMO_AO_VOLTAR_MS = 60_000;
 
 export default function AlertaBell() {
   const navigate = useNavigate();
   const [aberto, setAberto] = useState(false);
-  const [contagens, setContagens] = useState<Contagens | null>(null);
+  const [contagens, setContagens] = useState<AlertasCabecalho | null>(null);
+  const ultimaCargaRef = useRef(0);
 
   function carregar() {
-    Promise.all([buscarDashboardKpis(), buscarDivergenciasSobra()]).then(([kpis, divergencias]) => {
-      setContagens({
-        emergencias: kpis.vencimento.emergencias,
-        divergencias: divergencias.length,
-        bloqueios: kpis.bloqueios.total,
-      });
-    });
+    ultimaCargaRef.current = Date.now();
+    buscarAlertas()
+      .then(setContagens)
+      .catch(() => {}); // rede oscilando: tenta de novo no proximo ciclo
   }
 
   useEffect(() => {
-    carregar();
-    const timer = setInterval(carregar, 60000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const parar = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+    };
+    const iniciar = () => {
+      parar();
+      timer = setInterval(carregar, INTERVALO_MS);
+    };
+    const aoMudarVisibilidade = () => {
+      if (document.hidden) return parar();
+      if (Date.now() - ultimaCargaRef.current >= MINIMO_AO_VOLTAR_MS) carregar();
+      iniciar();
+    };
+    if (!document.hidden) {
+      carregar();
+      iniciar();
+    }
+    document.addEventListener('visibilitychange', aoMudarVisibilidade);
+    return () => {
+      parar();
+      document.removeEventListener('visibilitychange', aoMudarVisibilidade);
+    };
   }, []);
 
-  // Emergencias de vencimento fora do sino enquanto a tela Validade esta oculta.
+  // Emergencias de vencimento fora do sino enquanto a tela Validade esta oculta (voltando,
+  // incluir a contagem no GET /dashboard/alertas, nao no /kpis).
   const total = contagens ? contagens.divergencias + contagens.bloqueios : 0;
 
   function irPara(rota: string) {

@@ -19,6 +19,23 @@ dashboardRouter.get('/kpis', async (_req, res) => {
   res.json(resultado);
 });
 
+// GET /api/dashboard/alertas -> so o que o sino do cabecalho mostra (divergencias de sobra +
+// posicoes bloqueadas). O sino consulta isso em toda aba aberta: nao pode rodar o /kpis
+// inteiro (giro/ocupacao/acuracia leem tabela toda e o sino descartava o resultado).
+dashboardRouter.get('/alertas', async (_req, res) => {
+  const [divRs, bloqueios] = await Promise.all([
+    db.execute(`
+      SELECT COUNT(*) as total
+      FROM (SELECT produto_id, ROUND(SUM(saldo), 6) as total FROM estoque_erp_saldo GROUP BY produto_id) saldo
+      JOIN produtos p ON p.id = saldo.produto_id
+      LEFT JOIN (SELECT produto_id, ROUND(SUM(quantidade), 6) as total FROM estoque_posicoes GROUP BY produto_id) alocado ON alocado.produto_id = p.id
+      WHERE COALESCE(alocado.total, 0) > COALESCE(saldo.total, 0)
+    `),
+    calcularBloqueios(),
+  ]);
+  res.json({ divergencias: Number((divRs.rows[0] as any).total), bloqueios: bloqueios.total });
+});
+
 // Acuracia = % de produtos SEM divergencia (saldo Winthor == alocado fisico). As duas
 // condicoes de pendencias-posicionamento (saldo > alocado) e divergencias-sobra
 // (alocado > saldo) sao mutuamente exclusivas por construcao, entao "saldo != alocado"

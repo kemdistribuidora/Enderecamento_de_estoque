@@ -122,17 +122,27 @@ export function normalizarFiltros(entrada: { codprod?: unknown; codfornec?: unkn
 // Equivalente a parsearArquivoWinthor, lendo o espelho. Mesmas travas do CSV: nome vazio ou
 // qt_por_cx <= 0 bloqueia o produto (cadastro estranho no WinThor e corrigido la, nao aqui).
 export async function produtosDoEspelho(filtros: FiltrosEspelho): Promise<ArquivoParseado> {
-  const codprod = filtros.codprod ?? null;
-  const codfornec = filtros.codfornec ?? null;
+  // WHERE so com o filtro informado: "(? IS NULL OR col = ?)" faz o SQLite ignorar o indice
+  // e ler o espelho inteiro mesmo filtrando 1 produto (rows read no Turso).
+  const condicoes: string[] = [];
+  const args: string[] = [FILIAL];
+  if (filtros.codprod) {
+    condicoes.push('p.codprod = ?');
+    args.push(filtros.codprod);
+  }
+  if (filtros.codfornec) {
+    condicoes.push('p.codfornec = ?');
+    args.push(filtros.codfornec);
+  }
   const rs = await db.execute({
     sql: `
       SELECT p.codprod, p.descricao, p.codauxiliar, p.qtunitcx, p.unidade, e.codfilial, e.qt_est_ger
       FROM winthor_produtos p
       LEFT JOIN winthor_estoque e ON e.codprod = p.codprod AND e.codfilial = ?
-      WHERE (? IS NULL OR p.codprod = ?) AND (? IS NULL OR p.codfornec = ?)
+      ${condicoes.length ? `WHERE ${condicoes.join(' AND ')}` : ''}
       ORDER BY CAST(p.codprod AS INTEGER)
     `,
-    args: [FILIAL, codprod, codprod, codfornec, codfornec],
+    args,
   });
 
   const produtos: ProdutoArquivo[] = [];

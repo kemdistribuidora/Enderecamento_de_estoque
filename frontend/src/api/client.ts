@@ -555,6 +555,16 @@ export function buscarDashboardKpis(): Promise<KpisDashboard> {
   return requisicao(`${BASE_URL}/dashboard/kpis`).then((r) => handleJson(r));
 }
 
+// Contagens do sino do cabecalho (consulta leve, separada do /kpis)
+export interface AlertasCabecalho {
+  divergencias: number;
+  bloqueios: number;
+}
+
+export function buscarAlertas(): Promise<AlertasCabecalho> {
+  return requisicao(`${BASE_URL}/dashboard/alertas`).then((r) => handleJson(r));
+}
+
 // Fila de impressao: coletor (celular) enfileira, Estacao de impressao (PC da impressora) imprime.
 export type StatusEtiqueta = 'pendente' | 'impressa';
 

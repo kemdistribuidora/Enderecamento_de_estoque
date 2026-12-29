@@ -15,6 +15,9 @@ import { formatarQtdCx } from '../utils/quantidade';
 // gravada pelo coletor (celular) e imprime uma por vez pelo navegador. Com o Chrome aberto
 // com --kiosk-printing a impressao vai direto pra impressora padrao, sem dialogo.
 const INTERVALO_FILA_MS = 3000;
+// lista de recentes so e informativa: recarrega depois de imprimir/reimprimir e a cada 1 min
+// (nao a cada 3 s: le ate 30 linhas por vez no Turso, com o PC ligado o dia todo)
+const INTERVALO_RECENTES_MS = 60_000;
 // espera o React desenhar a etiqueta (codigo de barras) antes de chamar window.print()
 const ESPERA_RENDER_MS = 300;
 
@@ -23,6 +26,8 @@ export default function EstacaoImpressaoPage() {
   const [atual, setAtual] = useState<EtiquetaFila | null>(null);
   const [recentes, setRecentes] = useState<EtiquetaFila[]>([]);
   const [erro, setErro] = useState('');
+  // tamanho da fila vindo da consulta de pendentes (3 s); null = estacao pausada, usa recentes
+  const [naFila, setNaFila] = useState<number | null>(null);
   const imprimindoRef = useRef(false);
 
   const carregarRecentes = useCallback(() => {
@@ -36,6 +41,7 @@ export default function EstacaoImpressaoPage() {
     try {
       const pendentes = await buscarEtiquetasPendentes();
       setErro('');
+      setNaFila(pendentes.length);
       if (pendentes.length > 0 && !imprimindoRef.current) {
         imprimindoRef.current = true;
         setAtual(pendentes[0]);
@@ -52,11 +58,12 @@ export default function EstacaoImpressaoPage() {
   useEffect(() => {
     if (!ativa) return;
     buscarProxima();
-    const timer = setInterval(() => {
-      buscarProxima();
-      carregarRecentes();
-    }, INTERVALO_FILA_MS);
-    return () => clearInterval(timer);
+    const timerFila = setInterval(buscarProxima, INTERVALO_FILA_MS);
+    const timerRecentes = setInterval(carregarRecentes, INTERVALO_RECENTES_MS);
+    return () => {
+      clearInterval(timerFila);
+      clearInterval(timerRecentes);
+    };
   }, [ativa, buscarProxima, carregarRecentes]);
 
   // etiqueta desenhada no portal -> imprime -> marca impressa -> pega a proxima
@@ -85,7 +92,7 @@ export default function EstacaoImpressaoPage() {
     }
   }
 
-  const pendentes = recentes.filter((e) => e.status === 'pendente').length;
+  const pendentes = ativa && naFila != null ? naFila : recentes.filter((e) => e.status === 'pendente').length;
 
   return (
     <div className="space-y-5">

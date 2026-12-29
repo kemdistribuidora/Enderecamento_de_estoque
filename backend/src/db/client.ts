@@ -50,6 +50,17 @@ export async function initSchema(): Promise<void> {
   await adicionarColunaSeNaoExiste('enderecos', 'bloqueado', 'INTEGER NOT NULL DEFAULT 0');
   await adicionarColunaSeNaoExiste('enderecos', 'bloqueio_motivo', 'TEXT');
   await adicionarColunaSeNaoExiste('importacoes_saldo_itens', 'baixa_automatica', 'INTEGER NOT NULL DEFAULT 0');
+  // Indices parciais (economia de rows read no Turso): giro/curva ABC so somam saida real
+  // (nao revertida, nao transferencia); contagem de bloqueados le so os bloqueados. Aqui e nao
+  // no schema.sql porque dependem de colunas que banco antigo so ganha nos ALTER acima.
+  // tipo/status/transferencia repetidos nas colunas: sem eles o SQLite nao trata o indice
+  // parcial como cobertura e volta a ler a tabela.
+  await db.execute(
+    `CREATE INDEX IF NOT EXISTS idx_movimentacoes_giro` +
+      ` ON movimentacoes(produto_id, quantidade, tipo, status, transferencia_endereco_id)` +
+      ` WHERE tipo = 'saida' AND status != 'revertida' AND transferencia_endereco_id IS NULL`
+  );
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_enderecos_bloqueado ON enderecos(id) WHERE bloqueado = 1`);
   if (prateleirasNovas) await preencherDonoPrateleirasExistentes();
   if (corredoresNovo) await db.execute(`UPDATE corredores SET apos_prateleira_ordem = ordem`);
   await garantirPrateleiraBeCamaraResfriados();
